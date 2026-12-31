@@ -374,7 +374,8 @@ def test_entity_separation_profile_photo_news_and_synthetic_sitting_member(confi
         assert newcomer["legislator"]["party"] == "조국혁신당"
         assert newcomer["legislator"]["photoUrl"] == "/api/v1/subjects/mona-new9999/photo"
         assert newcomer["summary"]["count"] == 0
-        assert newcomer["activity"] is None
+        assert newcomer["activity"]["bills"] == {}
+        assert newcomer["activity"]["votes"] == {}
         assert client.get("/api/v1/subjects/mona-new9999/photo").status_code == 200
         assert client.get("/api/v1/members").json()["total"] == 1
 

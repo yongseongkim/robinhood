@@ -2,10 +2,11 @@ import json
 from statistics import median
 from urllib.parse import quote
 
+from .catalog import report_info
 from .db import array_values, escaped_like, is_postgres, payload, records
 from .index import public_merchant_id
 from .photos import normalize_photo_url
-from .scopes import REPORTS, month_series
+from .scopes import month_series, report_period
 
 
 class NotFound(LookupError):
@@ -15,6 +16,57 @@ class NotFound(LookupError):
 class Repository:
     def __init__(self, db, config):
         self.db, self.config = db, config
+
+    def resolve_member(self, sid):
+        if sid.startswith("mona-"):
+            return payload(self.db, "memberAliases", {}).get(sid, sid)
+        return sid
+
+    def directory(self, region="", q="", party="", district_code=""):
+        people = payload(self.db, "roster", [])
+        from .constituency import region_label, seat_key
+        region = region_label(region)
+        normalized = seat_key(region)
+        province, _, rest = normalized.partition(" ")
+        district_codes = None
+        if region and rest:
+            geo = payload(self.db, "geo", {})
+            city = next((c for c in geo.get("sigungu", []) if c["name"] == region), None)
+            if city:
+                district_codes = {code for n in geo.get("neighborhoods", []) if n["municipality"] == city["code"]
+                                  for code in n["districtCodes"]}
+        def matches(m):
+            key = m["seatKey"]
+            in_region = (m.get("districtCode") in district_codes if district_codes is not None
+                         else not region or key == normalized or (key.startswith(province + " ") and rest in key[len(province)+1:]))
+            return (in_region
+                    and (not q or q in m["name"] or region_label(q) in region_label(m["district"]))
+                    and (not party or m["party"] == party)
+                    and (not district_code or m.get("districtCode") == district_code))
+        rows = sorted((m for m in people if matches(m)), key=lambda m: (m["district"], m["name"]))
+        summary = payload(self.db, "assembly_summary", {}) or {}
+        return {"rows": rows, "total": len(rows), "asOf": summary.get("fetched_at"),
+                "parties": sorted({m["party"] for m in people if m.get("party")}),
+                "check": payload(self.db, "sourceChecks", {}).get("roster")}
+
+    def reports(self):
+        result = []
+        for row in self.db.execute("SELECT id,data FROM documents WHERE source='ka-money' ORDER BY id DESC"):
+            info = report_info(row["id"])
+            if info:
+                doc = json.loads(row["data"])
+                result.append({"id": row["id"], "title": doc["title"], "period": doc["period"],
+                               "year": info[0], "assembly": info[1], "checkedAt": doc.get("fetched_at")})
+        return result
+
+    def report_scope(self, report=None, start=None, end=None):
+        reports = self.reports()
+        if not reports:
+            raise NotFound("수집된 정치자금 보고서가 없습니다.")
+        report = report or reports[0]["id"]
+        if report not in {r["id"] for r in reports}:
+            raise ValueError("수집되지 않은 보고서입니다.")
+        return report_period(report, start, end)
 
     def where(self, scope, extra="", values=()):
         sql = "t.duplicate_of IS NULL AND t.valid_period=1 AND t.funding_type=? AND t.date>=? AND t.date<=?"
@@ -62,8 +114,9 @@ class Repository:
             raise NotFound("지출 주체를 찾을 수 없습니다.")
         raw = json.loads(row["details"])
         term = (raw.get("terms") or {}).get(
-            REPORTS.get(report, (None, "제22대"))[1], {}
+            (report_info(report) or (None, "제22대"))[1], {}
         )
+        term = raw.get("report_terms", {}).get(report, term)
         holders = []
         for holder in raw.get("holders") or []:
             holders.append(
@@ -97,10 +150,11 @@ class Repository:
             "district": term.get("district", row["district"]),
             "attribution": raw.get("attribution_note"),
             "holders": holders,
+            "currentSeat": raw.get("currentSeat"),
         }
 
     def member_rows(self, scope, party="", q="", region="", category=""):
-        term = REPORTS[scope["reportId"]][1]
+        term = report_info(scope["reportId"])[1]
         path = '$.terms."' + term + '"'
         extra = "s.type='LEGISLATOR' AND json_type(s.details,?)='object'"
         values = [path]
@@ -113,6 +167,15 @@ class Repository:
             values = [term]
             party_expr = f"s.details->'terms'->'{term}'->>'party'"
             district_expr = f"s.details->'terms'->'{term}'->>'district'"
+        report = scope["reportId"]
+        if is_postgres(self.db):
+            report_expr = f"s.details->'report_terms'->'{report}'"
+            party_expr = f"COALESCE({report_expr}->>'party',{party_expr})"
+            district_expr = f"COALESCE({report_expr}->>'district',{district_expr})"
+        else:
+            path = f'$.report_terms."{report}"'
+            party_expr = f"COALESCE(json_extract(s.details,'{path}.party'),{party_expr})"
+            district_expr = f"COALESCE(json_extract(s.details,'{path}.district'),{district_expr})"
         if party:
             extra += f" AND {party_expr}=?"
             values.append(party)
@@ -121,15 +184,15 @@ class Repository:
             values.extend([escaped_like(q), escaped_like(q)])
         if region:
             parts = region.split()
-            for part in parts:
+            for index, part in enumerate(parts):
                 if part == "전남광주":
                     # Current administrative boundaries include the merger;
                     # historical reports retain their original district names.
                     extra += f" AND ({district_expr} LIKE ? ESCAPE '\\' OR {district_expr} LIKE ? ESCAPE '\\')"
-                    values.extend([escaped_like("전남"), escaped_like("광주")])
+                    values.extend(["전남%", "광주%"])
                 else:
                     extra += f" AND {district_expr} LIKE ? ESCAPE '\\'"
-                    values.append(escaped_like(part))
+                    values.append(escaped_like(part)[1:] if index == 0 else escaped_like(part))
         if category:
             extra += " AND t.category_group=?"
             values.append(category)
@@ -165,6 +228,7 @@ class Repository:
         }
 
     def legislator_profile(self, sid):
+        sid = self.resolve_member(sid)
         row = self.db.execute(
             "SELECT * FROM legislator_profiles WHERE subject_id=?", (sid,)
         ).fetchone()
@@ -196,6 +260,7 @@ class Repository:
         }
 
     def legislator_record_counts(self, sid):
+        sid = self.resolve_member(sid)
         rows = self.db.execute(
             "SELECT category, COUNT(*) count FROM legislator_records WHERE subject_id=? GROUP BY category",
             (sid,),
@@ -203,6 +268,7 @@ class Repository:
         return {row["category"]: row["count"] for row in rows}
 
     def legislator_records(self, sid, category="", limit=50):
+        sid = self.resolve_member(sid)
         self.subject(sid)
         counts = self.legislator_record_counts(sid)
         sql_query = "SELECT * FROM legislator_records WHERE subject_id=?"
@@ -238,6 +304,7 @@ class Repository:
         }
 
     def profile(self, sid, scope, page=1):
+        sid = self.resolve_member(sid)
         subject = self.subject(sid, scope.get("reportId"))
         legislator = (
             self.legislator_profile(sid) if subject["type"] == "LEGISLATOR" else None
@@ -270,13 +337,15 @@ class Repository:
                     for k, v in asset["latestOccasional"].items()
                     if k not in drop_keys
                 }
-        if activity:
+        assembly_summary = payload(self.db, "assembly_summary", {}) or {}
+        if activity or legislator:
             activity = {
-                "bills": activity.get("bills") or {},
-                "votes": activity.get("votes") or {},
-                "fetchedAt": (payload(self.db, "assembly_summary", {}) or {}).get(
-                    "fetched_at"
-                ),
+                "billDates": assembly_summary.get("billDates", {}),
+                "voteDates": assembly_summary.get("voteDates", {}),
+                "checks": payload(self.db, "sourceChecks", {}),
+                "bills": (activity or {}).get("bills") or {},
+                "votes": (activity or {}).get("votes") or {},
+                "fetchedAt": assembly_summary.get("fetched_at"),
             }
         income_year = scope["start"][:4]
         income = raw.get("income", {}).get(income_year, {})
@@ -294,6 +363,8 @@ class Repository:
             "incomeCarry": {k: v for k, v in income.items() if "중복 가능" in k},
             "incomeYear": income_year,
             "assets": asset,
+            "filings": sorted(raw.get("filings", []), key=lambda f: (f["published"], f.get("basis") or ""), reverse=True),
+            "seatObservations": raw.get("observations", []),
             "activity": activity,
             "transactions": self.transactions(scope, subject_id=sid, page=page),
             "findings": self.findings(
@@ -302,6 +373,7 @@ class Repository:
         }
 
     def member_photo_source(self, sid):
+        sid = self.resolve_member(sid)
         self.subject(sid)
         row = self.db.execute(
             "SELECT photo_url FROM legislator_profiles WHERE subject_id=?", (sid,)
@@ -309,6 +381,7 @@ class Repository:
         return normalize_photo_url(row["photo_url"]) if row else None
 
     def member_news_context(self, sid):
+        sid = self.resolve_member(sid)
         subject = self.subject(sid)
         if subject["type"] != "LEGISLATOR":
             return None
@@ -339,7 +412,7 @@ class Repository:
             "note": "공개자료의 수록 월과 거래 1건의 금액을 구분합니다.",
         }
         data["subject"] = self.subject(
-            row["subject_id"], row["doc_id"] if row["doc_id"] in REPORTS else None
+            row["subject_id"], row["doc_id"] if report_info(row["doc_id"]) else None
         )
         data["document"] = self.document(row["doc_id"])
         data["pair"] = (
@@ -366,7 +439,7 @@ class Repository:
 
     def transaction_row(self, row):
         subject = self.subject(
-            row["subject_id"], row["doc_id"] if row["doc_id"] in REPORTS else None
+            row["subject_id"], row["doc_id"] if report_info(row["doc_id"]) else None
         )
         merchant = (
             self.db.execute(
@@ -385,6 +458,7 @@ class Repository:
             "amount": row["amount"],
             "description": row.get("description"),
             "category": row["category"],
+            "payeeRegion": row.get("payee_region"),
             "subjectId": row["subject_id"],
             "subjectName": subject["name"],
             "merchantId": row["merchant_id"],
@@ -460,7 +534,7 @@ class Repository:
         ).fetchone()
         return json.loads(row[0]) if row else None
 
-    def finding_filter(self, subject_id="", funding="", q="", evidence_id=""):
+    def finding_filter(self, subject_id="", funding="", q="", evidence_id="", rule_id=""):
         conditions, args = ["1=1"], []
         if subject_id:
             conditions.append("subject_id=?")
@@ -471,6 +545,9 @@ class Repository:
         if q:
             conditions.append("CAST(data AS TEXT) LIKE ? ESCAPE '\\'")
             args.append(escaped_like(q))
+        if rule_id:
+            conditions.append("data->>'ruleId'=?")
+            args.append(rule_id)
         if evidence_id:
             conditions.append(
                 f"EXISTS (SELECT 1 FROM {array_values(self.db, 'findings.data', 'evidenceIds')} WHERE value=?)"
@@ -478,14 +555,14 @@ class Repository:
             args.append(evidence_id)
         return " AND ".join(conditions), args
 
-    def findings_page(self, subject_id="", funding="", q="", page=1, page_size=30):
-        where, args = self.finding_filter(subject_id, funding, q)
+    def findings_page(self, subject_id="", funding="", q="", page=1, page_size=30, *, rule_id=""):
+        where, args = self.finding_filter(subject_id, funding, q, rule_id=rule_id)
         total = self.db.execute(
             "SELECT COUNT(*) FROM findings WHERE " + where, args
         ).fetchone()[0]
         return {
             "rows": self.findings(
-                subject_id, funding, q, page_size, (page - 1) * page_size
+                subject_id, funding, q, page_size, (page - 1) * page_size, rule_id=rule_id
             ),
             "total": total,
             "page": page,
@@ -494,9 +571,9 @@ class Repository:
         }
 
     def findings(
-        self, subject_id="", funding="", q="", limit=30, offset=0, evidence_id=""
+        self, subject_id="", funding="", q="", limit=30, offset=0, evidence_id="", rule_id=""
     ):
-        where, args = self.finding_filter(subject_id, funding, q, evidence_id)
+        where, args = self.finding_filter(subject_id, funding, q, evidence_id, rule_id)
         rows = records(
             self.db,
             "SELECT data FROM findings WHERE "

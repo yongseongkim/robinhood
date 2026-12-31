@@ -14,6 +14,7 @@ from datetime import datetime, timezone, timedelta
 import requests
 
 from common import RAW, ROOT
+from source_status import atomic_bytes, check_source
 
 KST = timezone(timedelta(hours=9))
 OUT = RAW / "assets"
@@ -31,31 +32,24 @@ def classify_issue(title):
     return None
 
 
-def list_issues(session, max_pages=2):
-    issues, seen = [], set()
-    for page in range(1, max_pages + 1):
-        r = session.get(
-            LIST,
-            params={"cntsDivCd": "NAMGZN", "pdfClsCd": "CPR", "menuNo": "601019", "pageIndex": page, "pdfSj": "재산"},
-            timeout=60,
-        )
-        r.raise_for_status()
-        added = 0
-        for row in re.findall(r"<tr>.*?</tr>", r.text, re.S):
-            title = re.search(r'class="board_subject100"[^>]*>\s*(.*?)\s*</a>', row, re.S)
-            down = re.search(r'href="(/portal/cmmn/file/fileDown\.do\?atchFileId=[0-9a-f]+&amp;fileSn=\d+)"', row)
-            date = re.search(r'<td title="(\d{4}-\d{2}-\d{2})"', row)
-            if title and down and date:
-                clean_title = html.unescape(title.group(1)).strip()
-                url = BASE + html.unescape(down.group(1))
-                kind = classify_issue(clean_title)
-                if not kind or clean_title in seen:
-                    continue
-                seen.add(clean_title)
-                issues.append({"title": clean_title, "date": date.group(1), "url": url, "kind": kind})
-                added += 1
-        if added == 0:
-            break
+def list_issues(session, page=1, title="재산"):
+    r = session.get(
+        LIST,
+        params={"cntsDivCd": "NAMGZN", "pdfClsCd": "CPR", "menuNo": "601019", "pageIndex": page, "pdfSj": title},
+        timeout=60,
+    )
+    r.raise_for_status()
+    issues = []
+    for row in re.findall(r"<tr>.*?</tr>", r.text, re.S):
+        subj = re.search(r'class="board_subject100"[^>]*>\s*(.*?)\s*</a>', row, re.S)
+        down = re.search(r'href="(/portal/cmmn/file/fileDown\.do\?atchFileId=[0-9a-f]+&amp;fileSn=\d+)"', row)
+        date = re.search(r'<td title="(\d{4}-\d{2}-\d{2})"', row)
+        if subj and down and date:
+            issues.append({
+                "title": html.unescape(subj.group(1)).strip(),
+                "date": date.group(1),
+                "url": BASE + html.unescape(down.group(1)),
+            })
     return issues
 
 
@@ -77,11 +71,20 @@ def main():
         entry.setdefault("kind", classify_issue(entry.get("title")) or "regular")
     have = {m["title"] for m in manifest}
 
-    all_issues = list_issues(s, max_pages=2)
+    all_issues, seen = [], set()
+    for page in (1, 2):
+        batch = list_issues(s, page=page)
+        if not batch:
+            break
+        for item in batch:
+            kind = classify_issue(item["title"])
+            if kind and item["title"] not in seen:
+                seen.add(item["title"])
+                all_issues.append({**item, "kind": kind})
+
     regulars = [i for i in all_issues if i["kind"] == "regular"]
     if not regulars:
-        print("국회공보 정기재산공개 목록을 찾지 못함", file=sys.stderr)
-        return
+        raise ValueError("국회공보 정기재산공개 목록 없음")
     latest_regular = max(regulars, key=lambda i: i["date"])
     occasionals = sorted(
         (i for i in all_issues if i["kind"] == "occasional" and i["date"] >= latest_regular["date"]),
@@ -89,9 +92,8 @@ def main():
         reverse=True,
     )[:MAX_OCCASIONAL]
 
-    targets = [latest_regular, *occasionals]
     saved = 0
-    for issue in targets:
+    for issue in [latest_regular, *occasionals]:
         if issue["title"] in have:
             continue
         r = s.get(issue["url"], timeout=120)
@@ -99,7 +101,7 @@ def main():
         if not r.content.startswith(b"%PDF"):
             raise RuntimeError(f"PDF가 아님: {issue['url']}")
         name = issue_filename(issue)
-        (OUT / name).write_bytes(r.content)
+        atomic_bytes(OUT / name, r.content)
         manifest.append({
             **issue,
             "file": name,
@@ -112,10 +114,10 @@ def main():
         saved += 1
         print(f"saved {name} ({issue['kind']}, {len(r.content) / 1e6:.1f} MB) to {OUT.relative_to(ROOT)}", file=sys.stderr)
 
-    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=1))
+    atomic_bytes(manifest_path, json.dumps(manifest, ensure_ascii=False, indent=1).encode())
     if saved == 0:
-        print(f"새 재산공개 호 없음 (최신 정기: {latest_regular['title']})", file=sys.stderr)
+        print(f"이미 받음: {latest_regular['title']}", file=sys.stderr)
 
 
 if __name__ == "__main__":
-    main()
+    check_source("assets", main)

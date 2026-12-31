@@ -2,6 +2,7 @@ from dataclasses import replace
 from contextlib import contextmanager
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 import json
 import os
 import sqlite3
@@ -29,6 +30,12 @@ from robinhood_server.postgres import (
     search_path,
     session,
 )
+
+
+def test_migration_versions_are_unique_across_deployment_phases():
+    directory = Path(__file__).resolve().parents[1] / "src/robinhood_server/migrations"
+    versions = [int(path.name.split("_", 1)[0]) for path in directory.rglob("*.sql")]
+    assert len(versions) == len(set(versions))
 
 
 def test_bind_markers_and_driver_values():
@@ -221,6 +228,9 @@ def test_postgres_council_findings_preserve_scope_and_subject_integrity(pg_confi
     api = TestClient(create_app(pg_config))
     assert api.get("/api/health").status_code == 200
     page = api.get("/api/v1/findings", params={"subjectId": "org-mapo"}).json()
+    gaps = api.get("/api/v1/findings", params={"ruleId": "DISCLOSURE_GAP"}).json()
+    assert gaps["total"] == 1 and gaps["rows"] == page["rows"]
+    assert api.get("/api/v1/findings", params={"ruleId": "DISCLOSURE_GAP", "fundingType": "COUNCIL_OPERATION"}).json()["total"] == 0
     assert page["total"] == 1
     assert page["rows"][0]["subjectId"] == "org-mapo"
     assert page["rows"][0]["observed"] == council_finding["observed"]

@@ -1,10 +1,10 @@
-"""국회공보 정기재산변동신고 공개목록(PDF) → data/normalized/assets.json
+"""국회공보 정기·수시 재산변동신고 공개목록에서 국회의원의 신고재산을 읽어 data/normalized/assets.json에 저장한다.
 
-- PDF의 표를 그대로 읽는다(텍스트 PDF, OCR 아님). 사람마다 항목 합계 = 소계, 소계 합계 - 채무 = 총계인지 확인해 보고서에 남긴다.
-- 금액 단위: 원자료 천원 → 원으로 바꿔 저장.
-- 부동산 위치는 시·도, 시·군·구, 읍·면·동까지만 남긴다. 지번, 건물명, 동·호수는 저장하지 않는다.
-- 전세(임차)권은 '건물' 항목에 신고되지만 소유가 아니므로 따로 표시한다.
-- 국회의원(의장·부의장 포함)만 다룬다. 같은 공보에 실린 국회사무처 등 공무원은 넣지 않는다.
+텍스트 PDF의 표를 직접 읽고 신고자별 항목 합계·소계·총계를 대조해 보고서에 남긴다.
+공보의 천 원 단위 금액은 원으로 환산한다.
+부동산 위치는 읍·면·동까지만 남기고 지번·건물명·동호수는 저장하지 않는다.
+‘건물’ 항목의 전세·임차권은 소유 부동산과 따로 표시한다.
+국회의장·부의장을 포함한 국회의원이 대상이며, 같은 공보에 실린 국회사무처 등 공무원은 제외한다.
 """
 import json
 import re
@@ -14,6 +14,7 @@ from collections import Counter, defaultdict
 import pdfplumber
 
 from common import NORMALIZED, RAW, SIDO
+from source_status import atomic_bytes
 
 SRC = RAW / "assets"
 HEADER = re.compile(r"소속\s*(\S+)\s*직위\s*(.+?)\s*성명\s*(\S+)\s*$")
@@ -34,7 +35,8 @@ SIDO_SHORT = re.compile(r"^(서울|부산|대구|인천|광주|대전|울산|세
 
 
 def amount(cell):
-    """'1,234' / '-1,234' / '10,370\\n(3,000)'(괄호는 실거래가격) / '-' → 천원 정수."""
+    """첫 줄의 신고가액을 천 원 단위 정수로 읽는다.
+    예를 들어 '10,370\\n(3,000)'은 괄호 안 실거래가격을 제외한 10370이고, '-'는 None이다."""
     if cell is None:
         return None
     first = str(cell).strip().split("\n")[0].strip()
@@ -75,7 +77,7 @@ def areas(desc):
 
 
 def events(page):
-    """한 쪽의 머리글(사람)과 표 행을 위에서 아래 순서로."""
+    """한 페이지의 신고자 머리글과 표 행을 위에서 아래로 정렬해 각 항목을 해당 신고자에게 연결할 수 있게 한다."""
     ev = []
     for line in page.extract_text_lines():
         m = HEADER.search(line["text"])
@@ -105,7 +107,6 @@ def parse(pdf_path):
                     continue
                 row = data
                 head = flat(row[0])
-                # 머리글 행 (표 머리, 단위, 소속·직위·성명 칸)
                 if head.startswith(("본인과", "소속", "(단위")) or head == "관계" or (not head and any("증가액" in str(c or "") for c in row)):
                     continue
                 m = SECTION.match(head)
@@ -123,15 +124,13 @@ def parse(pdf_path):
                     first_row = False
                     continue
                 amounts = [amount(c) for c in row[3:7]]
-                # 쪽이 바뀌며 나뉜 행: 다음 쪽에 관계·종류·금액이 한 번 더 찍히고 명세만 이어진다
                 last = cur["items"][-1] if cur["items"] else None
                 if (first_row and last and last["cat"] == cat and last["relation"] == head and last["kind"] == flat(row[1], "")
                         and [last["prev"], last["inc"], last["dec"], last["cur"]] == amounts
-                        and not SIDO_FULL.match(flat(row[2]))):  # 새 주소로 시작하면 금액이 같아도 다른 항목 (예: 같은 오피스텔 두 호실)
+                        and not SIDO_FULL.match(flat(row[2]))):
                     last["desc"] += " " + flat(row[2])
                     first_row = False
                     continue
-                # 쪽이 바뀌며 이어지는 행: 관계·종류·금액 없이 명세만 있다
                 if not head and not flat(row[1]) and all(a is None for a in amounts) and cur["items"]:
                     cur["items"][-1]["desc"] += " " + flat(row[2])
                     first_row = False
@@ -150,7 +149,7 @@ def parse(pdf_path):
 
 
 def check(p):
-    """항목 합계 = 소계, (소계 합계 - 채무) = 총계인지."""
+    """구분별 항목 합계가 소계와 맞는지, 자산 소계의 합에서 채무를 뺀 값이 공보의 총계와 맞는지 검사한다."""
     issues = []
     by_cat = defaultdict(int)
     for it in p["items"]:
@@ -170,9 +169,8 @@ def check(p):
 
 
 def link(people):
-    """국회의원 → 정치자금 주체(id) 또는 현직 MONA_CD 주체(mona-*)·정당·지역구.
-    제22대 정치자금 주체 중 이름이 유일하면 연결하고, 정치자금 미연결 현직 의원(보궐·승계)은
-    현직 명단에서 이름이 유일할 때 mona-<코드> 주체로 연결한다."""
+    """공개 시점의 제22대 정치자금 주체에서 같은 이름이 한 명이면 연결하고,
+    회계를 특정할 수 없으면 현직 명부에서 한 명으로 확인될 때 mona-<MONA_CD> 주체·정당·지역구를 붙인다."""
     subjects = json.loads((NORMALIZED / "subjects.json").read_text())
     by_name = defaultdict(list)
     for sj in subjects:
@@ -191,7 +189,7 @@ def link(people):
         mems = mem_by_name.get(p["name"], [])
         if len(mems) == 1:
             code = (mems[0].get("MONA_CD") or "").strip()
-            p["sid"] = f"mona-{code.lower()}" if code else None
+            p["sid"] = f"mona-{code}" if code else None
             p["party"] = mems[0].get("POLY_NM")
             p["district"] = mems[0].get("ORIG_NM")
         else:
@@ -238,8 +236,7 @@ def main():
         return
     regulars = [m for m in manifest if issue_kind(m) == "regular"]
     if not regulars:
-        print("정기재산공개 PDF 없음", file=sys.stderr)
-        return
+        raise ValueError("정기재산공개 PDF 없음")
     issue = max(regulars, key=lambda m: m["date"])
     raw = parse(SRC / issue["file"])
     members = [p for p in raw if p["position"] in MEMBER_POS]
@@ -250,6 +247,8 @@ def main():
         if probs:
             problems[p["name"]] = probs
         out.append(record)
+    if not out or problems:
+        raise ValueError(f"정기재산공개 총계 검증 실패: {len(problems)}명")
 
     # 정기공개 이후 발행된 수시재산공개는 연도별 순위 집합(people)과 분리해 occasional에 적재한다.
     occasional_issues = sorted(
@@ -288,16 +287,18 @@ def main():
         "occasional_people": len(occasional_out),
         "occasional_problems": occasional_problems,
     }
-    (NORMALIZED / "assets.json").write_text(json.dumps({
-        "source": {"title": issue["title"], "notice": "국회공직자윤리위원회공고 제2026-3호" if "2026-54" in issue["title"] else None,
-                   "published": issue["date"], "basis": f"{int(issue['date'][:4]) - 1}-12-31", "url": issue["url"], "sha256": issue["sha256"],
-                   "listPage": issue["list_page"]},
-        "people": out,
-        "occasional": occasional_out,
-        "report": report}, ensure_ascii=False))
+    atomic_bytes(
+        NORMALIZED / "assets.json",
+        json.dumps({
+            "source": {"title": issue["title"], "notice": "국회공직자윤리위원회공고 제2026-3호" if "2026-54" in issue["title"] else None,
+                       "published": issue["date"], "basis": f"{int(issue['date'][:4]) - 1}-12-31", "url": issue["url"], "sha256": issue["sha256"],
+                       "listPage": issue["list_page"]},
+            "people": out,
+            "occasional": occasional_out,
+            "report": report,
+        }, ensure_ascii=False).encode(),
+    )
     print(json.dumps({k: (v if not isinstance(v, (dict, list)) else len(v)) for k, v in report.items()}, ensure_ascii=False), file=sys.stderr)
-    for name, probs in list(problems.items())[:15]:
-        print(f"  확인 필요 {name}: {probs}", file=sys.stderr)
 
 
 if __name__ == "__main__":

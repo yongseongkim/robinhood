@@ -46,7 +46,8 @@ export function Sources() {
   const { params } = useLocation();
   const tab = params.get("tab") || "data";
   const [q, setQ] = useState("");
-  const funding = params.get("fundingType") || "COUNCIL_OPERATION";
+  const funding = params.get("fundingType") || "";
+  const gapsOnly = params.get("ruleId") === "DISCLOSURE_GAP";
   const page = Number(params.get("page")) || 1;
   const findings = useResource<{
     rows: Finding[];
@@ -55,7 +56,13 @@ export function Sources() {
     pageSize: number;
   }>(
     tab === "findings"
-      ? "findings?" + query({ fundingType: funding, q, page })
+      ? "findings?" +
+          query({
+            fundingType: gapsOnly ? "" : funding,
+            ruleId: gapsOnly ? "DISCLOSURE_GAP" : "",
+            q,
+            page,
+          })
       : null,
   );
   if (!data) return <ResourceState {...resource} />;
@@ -217,6 +224,35 @@ export function Sources() {
               </table>
             </div>
           </Section>
+          <Section title="출처별 확인일">
+            <KeyValues
+              rows={Object.entries({
+                roster: "현직 국회의원",
+                "bills-22": "제22대 법안",
+                "bills-21": "제21대 법안",
+                votes: "본회의 표결",
+                assets: "국회공보 정기재산",
+                peti: "공직윤리시스템 재산공개",
+                "ka-money": "정치자금 보고서",
+                "filing-totals": "국회공보 수시 재산 총계",
+              }).map(([id, label]) => {
+                const check = data.sourceChecks?.[id];
+                return [
+                  label,
+                  check
+                    ? check.checkedAt.slice(0, 10) +
+                      (check.state === "complete"
+                        ? " 확인"
+                        : " 갱신 실패 · 직전 성공 " +
+                          (check.lastSuccess?.slice(0, 10) || "미확인"))
+                    : "확인일 미상",
+                ];
+              })}
+            />
+            <External url="https://www.peti.go.kr/peOptpListVie.do">
+              공직윤리시스템 재산공개 통합 검색
+            </External>
+          </Section>
           <div className="two-columns">
             <Panel title="정치자금 자료">
               <p>
@@ -331,13 +367,22 @@ export function Sources() {
           </Notice>
           <div className="filters">
             <Select
-              label="표시 재원"
-              value={funding}
-              options={Object.entries(meta.fundingTypes).map(([value, f]) => ({
-                value,
-                label: f.label,
-              }))}
-              onChange={(fundingType) => changeFilters({ fundingType })}
+              label="표시 범위"
+              value={gapsOnly ? "DISCLOSURE_GAP" : funding}
+              options={[
+                { value: "", label: "전체 표시" },
+                { value: "DISCLOSURE_GAP", label: "자료 공개 공백" },
+                ...Object.entries(meta.fundingTypes).map(([value, f]) => ({
+                  value,
+                  label: f.label,
+                })),
+              ]}
+              onChange={(value) =>
+                changeFilters({
+                  fundingType: value === "DISCLOSURE_GAP" ? "" : value,
+                  ruleId: value === "DISCLOSURE_GAP" ? value : "",
+                })
+              }
             />
             <SearchForm
               value={q}
@@ -361,6 +406,15 @@ export function Sources() {
                 description="자동 표시 · 맥락 확인 필요"
               >
                 <p>{f.explanation}</p>
+                {f.ruleId === "DISCLOSURE_GAP" && (
+                  <DisclosureGap
+                    finding={f}
+                    board={
+                      meta.councils.find((c) => c.source_id === f.sourceId)
+                        ?.board
+                    }
+                  />
+                )}
                 <KeyValues
                   rows={Object.entries(f.observed)
                     .filter(
@@ -405,5 +459,40 @@ export function Sources() {
         검토 상태를 구분합니다.
       </SourceNote>
     </div>
+  );
+}
+
+function DisclosureGap({
+  finding,
+  board,
+}: {
+  finding: Finding;
+  board?: string;
+}) {
+  const { missingMonths, problemFiles, problemFileCount } = finding.observed;
+  return (
+    <>
+      <p>게시글을 찾지 못한 달 · {missingMonths?.join(", ") || "없음"}</p>
+      {!!problemFiles?.length && (
+        <details>
+          <summary>
+            확인할 첨부파일 {count(problemFiles.length)}개 보기
+            {problemFileCount && problemFileCount > problemFiles.length
+              ? ` (전체 ${count(problemFileCount)}개)`
+              : ""}
+          </summary>
+          <ul>
+            {problemFiles.map((file, i) => (
+              <li key={i}>
+                {[file.period, file.filename, file.issue]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {board && <External url={board}>의회 공개 게시판</External>}
+    </>
   );
 }

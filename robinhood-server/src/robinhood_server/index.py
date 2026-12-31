@@ -7,12 +7,15 @@ import fcntl
 import hashlib
 import json
 import os
+import re
+from collections import defaultdict
 from pathlib import Path
 import sqlite3
 import sys
 import tempfile
 
 from .config import Settings
+from .constituency import seat_key
 from .photos import normalize_photo_url
 
 SCHEMA = """
@@ -35,7 +38,7 @@ CREATE TABLE transactions(id TEXT PRIMARY KEY, date TEXT, month TEXT, time TEXT,
  merchant_id TEXT, funding_type TEXT NOT NULL, account TEXT, source TEXT, doc_id TEXT, row_ref TEXT,
  attendees INTEGER, payment TEXT, budget_item TEXT, flags TEXT, quality TEXT, duplicate_of TEXT,
  pair TEXT, retained_payment INTEGER, is_meal INTEGER, valid_period INTEGER, weekday TEXT, holiday TEXT,
- receipt_no TEXT, category_source TEXT);
+ receipt_no TEXT, category_source TEXT, payee_region TEXT);
 CREATE TABLE findings(id TEXT PRIMARY KEY, subject_id TEXT, funding_type TEXT, data TEXT NOT NULL);
 """
 
@@ -57,10 +60,10 @@ def _normalize_sns(raw):
 
 
 def normalize_legislator_profile(entry, fallback_name=None, default_as_of=None):
-    """assembly.json의 신규 도메인 profile 또는 구 원시 member 키를 경계에서 한 번 정규화한다."""
+    """assembly.json의 신규 도메인 profile 또는 구 원시 member/formerMember 키를 경계에서 한 번 정규화한다."""
     if not isinstance(entry, dict):
         return None
-    raw = entry.get("profile") or entry.get("member")
+    raw = entry.get("profile") or entry.get("member") or entry.get("formerMember")
     if not isinstance(raw, dict) or not raw:
         return None
     name = _clean_text(raw.get("name") or raw.get("HG_NM") or fallback_name)
@@ -68,7 +71,10 @@ def normalize_legislator_profile(entry, fallback_name=None, default_as_of=None):
         return None
     is_current = raw.get("is_current")
     if is_current is None:
-        is_current = raw.get("IS_CURRENT", True)
+        if entry.get("formerMember") and not entry.get("member") and not entry.get("profile"):
+            is_current = False
+        else:
+            is_current = raw.get("IS_CURRENT", True)
     return {
         "mona_code": _clean_text(raw.get("mona_code") or raw.get("MONA_CD")),
         "name": name,
@@ -239,6 +245,84 @@ def _build(config):
             asset_map[sid] = merged
     assembly = read(source / "assembly.json", {"subjects": {}, "summary": {}})
     public_records = read(source / "public_records.json", {"records": [], "summary": {}})
+    assembly_fetched_at = (assembly.get("summary") or {}).get("fetched_at")
+    existing = {s["id"]: s for s in subjects}
+    roster, member_aliases = [], {}
+    for sid, activity in (assembly.get("subjects") or {}).items():
+        prof = normalize_legislator_profile(activity, default_as_of=assembly_fetched_at)
+        if not prof or not prof["mona_code"]:
+            continue
+        entry = {
+            "id": "mona-" + prof["mona_code"],
+            "subjectId": sid,
+            "name": prof["name"],
+            "district": prof["district"],
+            "party": prof["party"],
+            "electionType": prof["election_type"],
+            "seatKey": seat_key(prof["district"]),
+        }
+        member_aliases[entry["id"]] = sid
+        if prof["is_current"]:
+            roster.append(entry)
+        if sid not in existing:
+            subject = {
+                "id": sid,
+                "type": "LEGISLATOR",
+                "org": "국회",
+                "org_source": "assembly",
+                "name": prof["name"],
+            }
+            subjects.append(subject)
+            existing[sid] = subject
+        if prof["is_current"]:
+            existing[sid]["currentSeat"] = entry
+        existing[sid]["observations"] = activity.get("observations", [])
+    by_name = defaultdict(list)
+    for s in subjects:
+        if s["type"] == "LEGISLATOR":
+            by_name[re.sub(r"\(.*?\)$", "", s["name"]).strip()].append(s)
+    for person in assets.get("people") or []:
+        candidates = by_name[person["name"]]
+        if not person.get("sid") and len(candidates) == 1:
+            person["sid"] = candidates[0]["id"]
+            asset_map[person["sid"]] = merge_subject_assets(
+                person, occasional_asset_map.get(person["sid"])
+            )
+    editions = read(source.parent / "raw/assets/events/gazettes.json", {})
+    for filing in read(source.parent / "raw/peti/filings.json", []):
+        if filing["kind"] != "수시":
+            continue
+        candidates = by_name[filing["name"]]
+        district = re.search(r"국회의원\(([^)]+)\)", filing["office"])
+        if district:
+            candidates = [
+                s
+                for s in candidates
+                if any(
+                    seat_key(d) == seat_key(district[1])
+                    for d in [(s.get("currentSeat") or {}).get("district")]
+                    + [t.get("district") for t in s.get("terms", {}).values()]
+                )
+            ]
+        if len(candidates) != 1:
+            continue
+        details = {k: v for k, v in filing.items() if k != "id"}
+        matches = [
+            (doc, t)
+            for doc in editions.values()
+            if doc["date"] == filing["published"]
+            for t in doc["totals"]
+            if t["name"] == filing["name"]
+        ]
+        if len(matches) == 1:
+            doc, total = matches[0]
+            details.update(
+                amount=total["amount"],
+                url=doc["url"] + "#page=" + str(total["totalPage"]),
+                title=doc["title"],
+                page=total["totalPage"],
+            )
+        candidates[0].setdefault("filings", []).append(details)
     subject_ids = {s["id"] for s in subjects}
     document_ids = {d["doc_id"] for d in documents}
     config.database.parent.mkdir(parents=True, exist_ok=True)
@@ -484,18 +568,19 @@ def _build(config):
                         e.get("holiday"),
                         e.get("receipt_no"),
                         e.get("category_source"),
+                        e.get("payee_region"),
                     )
                 )
                 if len(batch) >= 2000:
                     db.executemany(
-                        "INSERT INTO transactions VALUES(" + ",".join("?" * 31) + ")",
+                        "INSERT INTO transactions VALUES(" + ",".join("?" * 32) + ")",
                         batch,
                     )
                     total += len(batch)
                     batch.clear()
         if batch:
             db.executemany(
-                "INSERT INTO transactions VALUES(" + ",".join("?" * 31) + ")", batch
+                "INSERT INTO transactions VALUES(" + ",".join("?" * 32) + ")", batch
             )
             total += len(batch)
         if not total:
@@ -516,6 +601,12 @@ def _build(config):
         if geo_path.exists():
             js = geo_path.read_text()
             geo = json.loads(js[js.index(",") + 1 : js.rindex(")")])
+        seats = {seat_key(d["short"]): d["code"] for d in geo.get("districts", [])}
+        for m in roster:
+            m["districtCode"] = seats.get(m["seatKey"])
+        raw = source.parent / "raw"
+        checks = {f.stem: read(f, {}) for f in (raw / "source-status").glob("*.json")
+                  if f.stem in {"roster", "bills-21", "bills-22", "votes", "assets", "peti", "filing-totals", "ka-money"}}
         counts = dict(
             db.execute(
                 "SELECT funding_type,COUNT(*) FROM transactions WHERE duplicate_of IS NULL GROUP BY funding_type"
@@ -529,6 +620,9 @@ def _build(config):
             "funding": read(source / "funding_types.json", {}),
             "fiscal": read(source / "fiscal.json", {}),
             "geo": geo,
+            "roster": roster,
+            "memberAliases": member_aliases,
+            "sourceChecks": checks,
             "asset_source": assets.get("source"),
             "assembly_summary": assembly.get("summary"),
             "public_records_summary": public_records.get("summary"),

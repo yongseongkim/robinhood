@@ -1,11 +1,8 @@
-"""열린국회정보(국회사무처) Open API 수집 → data/raw/assembly/
+"""열린국회정보에서 현직 국회의원 명부·통합 프로필·공식 SNS와 제21·22대 발의 법률안을 수집해 data/raw/assembly/에 보관한다.
 
-- 국회의원 인적사항 (nwvrqwxyaytdsfvhu): 현직 의원
-- 국회의원 정보 통합 (ALLNAMEMBER): 제21대·제22대 통합 프로필 및 공식 사진 URL (NAAS_PIC)
-- 국회의원 SNS 정보 (negnlnyvatsjwocar): 공식 유튜브·페이스북·X·블로그 URL
-- 국회의원 발의법률안 (nzmimeepazxkubdpn): 제21대·제22대
-인증키는 credentials.yaml(SOPS)에서 메모리로만 읽고, 파일·로그·manifest에 남기지 않는다.
-개인정보 최소화: 생년월일·전화·이메일·보좌진·약력·사무실 주소 필드는 저장하지 않는다.
+명부는 nwvrqwxyaytdsfvhu, 통합 프로필·사진 URL은 ALLNAMEMBER, 공식 SNS는 negnlnyvatsjwocar, 발의 법률안은 nzmimeepazxkubdpn 서비스를 사용한다.
+인증키는 credentials.get으로 읽고 파일·로그·manifest에 기록하지 않는다.
+명부에서 생년월일·전화번호·이메일·보좌진·약력·사무실 주소는 저장하지 않는다.
 """
 import hashlib
 import json
@@ -17,6 +14,7 @@ import requests
 
 import credentials
 from common import RAW, ROOT
+from source_status import atomic_bytes, check_source
 
 BASE = "https://open.assembly.go.kr/portal/openapi/"
 KST = timezone(timedelta(hours=9))
@@ -33,8 +31,15 @@ BILL_FIELDS = ("BILL_ID", "BILL_NO", "BILL_NAME", "AGE", "COMMITTEE", "PROPOSE_D
 def fetch_all(session, key, service, fields, page_size=1000, **params):
     rows, page, total = [], 1, None
     while True:
-        r = session.get(BASE + service, params={"KEY": key, "Type": "json", "pIndex": page, "pSize": page_size, **params}, timeout=60)
-        r.raise_for_status()
+        for attempt in range(3):
+            try:
+                r = session.get(BASE + service, params={"KEY": key, "Type": "json", "pIndex": page, "pSize": page_size, **params}, timeout=45)
+                r.raise_for_status()
+                break
+            except (requests.ConnectionError, requests.Timeout):
+                if attempt == 2:
+                    raise
+                time.sleep(1 + attempt)
         body = r.json().get(service)
         if not body:
             msg = json.dumps(r.json(), ensure_ascii=False)[:200].replace(key, "***")
@@ -47,56 +52,69 @@ def fetch_all(session, key, service, fields, page_size=1000, **params):
             break
         page += 1
         time.sleep(0.3)
+    if len(rows) != total or not rows:
+        raise ValueError(f"{service}: 불완전한 수집")
+    if fields == BILL_FIELDS and len({r["BILL_ID"] for r in rows}) != total:
+        raise ValueError("중복된 법안 페이지")
     return rows, total
 
 
 def save(name, rows, service, params, total):
     OUT.mkdir(parents=True, exist_ok=True)
     data = json.dumps(rows, ensure_ascii=False).encode()
-    (OUT / f"{name}.json").write_bytes(data)
+    atomic_bytes(OUT / f"{name}.json", data)
     return {"file": f"{name}.json", "service": service, "params": params, "rows": len(rows), "list_total_count": total,
             "sha256": hashlib.sha256(data).hexdigest(), "fetched_at": datetime.now(KST).isoformat(timespec="seconds"),
             "url": BASE + service}
 
 
+def refresh(name, service, fields, *, transform=None, **params):
+    key = credentials.get("assembly_api_key")
+    session = requests.Session()
+    session.headers["User-Agent"] = "Mozilla/5.0 (Macintosh) robinhood-collector"
+    rows, total = fetch_all(session, key, service, fields, **params)
+    if transform is not None:
+        rows = transform(rows)
+    manifest_path = OUT / "manifest.json"
+    manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {"source": BASE, "files": []}
+    old = next((f for f in manifest["files"] if f["file"] == name + ".json"), None)
+    if name == "members_current":
+        if len({m["MONA_CD"] for m in rows if m["MONA_CD"]}) != len(rows):
+            raise ValueError("의원 코드 중복 또는 누락")
+        if old and (OUT / old["file"]).exists():
+            atomic_bytes(OUT / "rosters" / (old["fetched_at"][:10] + "-" + old["sha256"] + ".json"),
+                         (OUT / old["file"]).read_bytes())
+    entry = save(name, rows, service, params, total)
+    files = {f["file"]: f for f in manifest["files"]}
+    files[entry["file"]] = entry
+    manifest["files"] = sorted(files.values(), key=lambda f: (f["file"] != "members_current.json", f["file"]))
+    atomic_bytes(manifest_path, json.dumps(manifest, ensure_ascii=False, indent=1).encode())
+
+
+def filter_recent_members(rows):
+    current_path = OUT / "members_current.json"
+    current_codes = (
+        {m.get("MONA_CD") for m in json.loads(current_path.read_text()) if m.get("MONA_CD")}
+        if current_path.exists()
+        else set()
+    )
+    return [
+        m for m in rows
+        if m.get("NAAS_CD") in current_codes
+        or "제21대" in (m.get("GTELT_ERACO") or "")
+        or "제22대" in (m.get("GTELT_ERACO") or "")
+    ]
+
+
 def main():
-    try:
-        key = credentials.get("assembly_api_key")
-    except credentials.MissingCredential as e:
-        print(f"열린국회정보 수집 건너뜀: {e}", file=sys.stderr)
-        return
-    s = requests.Session()
-    s.headers["User-Agent"] = "Mozilla/5.0 (Macintosh) robinhood-collector"
-    manifest = []
-    members, total = fetch_all(s, key, "nwvrqwxyaytdsfvhu", MEMBER_FIELDS, page_size=300)
-    manifest.append(save("members_current", members, "nwvrqwxyaytdsfvhu", {}, total))
-    current_codes = {m.get("MONA_CD") for m in members if m.get("MONA_CD")}
-    try:
-        all_members, all_total = fetch_all(s, key, "ALLNAMEMBER", ALL_MEMBER_FIELDS, page_size=1000)
-        recent_members = [
-            m for m in all_members
-            if m.get("NAAS_CD") in current_codes
-            or "제21대" in (m.get("GTELT_ERACO") or "")
-            or "제22대" in (m.get("GTELT_ERACO") or "")
-        ]
-        manifest.append(save("members_all", recent_members, "ALLNAMEMBER", {"terms": ["제21대", "제22대"]}, all_total))
-    except (requests.RequestException, RuntimeError) as e:
-        # 통합 API 장애 시에도 현직 인적사항·법률안 수집은 유지한다.
-        print(f"ALLNAMEMBER 수집 건너뜀: {e}", file=sys.stderr)
-    try:
-        sns_rows, sns_total = fetch_all(s, key, "negnlnyvatsjwocar", SNS_FIELDS, page_size=300)
-        manifest.append(save("members_sns", sns_rows, "negnlnyvatsjwocar", {}, sns_total))
-    except (requests.RequestException, RuntimeError) as e:
-        print(f"국회의원 SNS 수집 건너뜀: {e}", file=sys.stderr)
-    for age in (21, 22):
-        bills, total = fetch_all(s, key, "nzmimeepazxkubdpn", BILL_FIELDS, AGE=age)
-        manifest.append(save(f"bills_{age}", bills, "nzmimeepazxkubdpn", {"AGE": age}, total))
-    (OUT / "manifest.json").write_text(json.dumps({
-        "source": "국회사무처 열린국회정보 Open API (https://open.assembly.go.kr)",
-        "excluded_fields": ["BTH_DATE", "TEL_NO", "E_MAIL", "STAFF", "SECRETARY", "SECRETARY2", "MEM_TITLE", "ASSEM_ADDR",
-                            "ENG_NM", "SEX_GBN_NM", "BTH_GBN_NM", "PUBL_PROPOSER", "MEMBER_LIST"],
-        "files": manifest}, ensure_ascii=False, indent=1))
-    print(f"saved {len(manifest)} files to {OUT.relative_to(ROOT)}", file=sys.stderr)
+    check_source("roster", lambda: refresh("members_current", "nwvrqwxyaytdsfvhu", MEMBER_FIELDS, page_size=300))
+    check_source(
+        "members-all",
+        lambda: refresh("members_all", "ALLNAMEMBER", ALL_MEMBER_FIELDS, transform=filter_recent_members, page_size=1000),
+    )
+    check_source("members-sns", lambda: refresh("members_sns", "negnlnyvatsjwocar", SNS_FIELDS, page_size=300))
+    for age in (22, 21):
+        check_source(f"bills-{age}", lambda: refresh(f"bills_{age}", "nzmimeepazxkubdpn", BILL_FIELDS, AGE=age))
 
 
 if __name__ == "__main__":

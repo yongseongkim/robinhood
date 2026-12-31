@@ -1,11 +1,9 @@
-"""열린국회정보 의정활동(공식 프로필·대표발의 법률안·표결)을 도메인 모델로 정규화하고 주체와 연결한다.
+"""열린국회정보의 의원 명부·통합 프로필·SNS·발의 법률안·본회의 표결을 KA-money 정치자금 회계와 연결해 data/normalized/assembly.json에 저장한다.
 
-연결 기준
-- 현직(제22대): 이름 + 지역구가 같으면 기존 정치자금 주체와 연결. 지역구 표기가 달라도 이름이 현직 중 유일하면 이름으로 연결.
-- 정치자금 자료에 아직 없는 현직 의원(보궐·승계 등)은 `mona-<소문자 코드>` 주체로 등록해 프로필·법안·표결을 보존한다.
-- 역대·비현직(제21대·전직 제22대): ALLNAMEMBER 통합명부에서 이름·지역구 또는 유일 이름으로 연결한다.
-- 법률안·표결: 의원 코드(MONA_CD)로 연결된 주체 우선. 코드가 없는 비현직은 해당 대수에서 이름 또는 동명이인 정당이 유일할 때만 연결한다.
-결과: data/normalized/assembly.json
+현직 명부와 이전 명부의 의원은 국회 의원 코드(MONA_CD)로 식별한다.
+제22대 회계는 이름과 선거구가 함께 맞는 주체가 한 명일 때 연결하고, 미연결 현직·이전 명부 의원은 `mona-<MONA_CD>` 주체로 보존한다.
+선거구가 바뀐 의원은 해당 대수의 의안·표결에서 이름과 의원 코드가 한 사람으로 확인되면 이전 회계에 연결할 수 있다.
+역대·비현직 의원(제21대·전직 제22대)은 ALLNAMEMBER 통합명부에서 이름·지역구 또는 유일 이름으로 프로필·사진을 보강한다.
 """
 import json
 import re
@@ -13,6 +11,7 @@ import sys
 from collections import Counter, defaultdict
 
 from common import NORMALIZED, RAW
+from ka_catalog import seat_key
 
 RESULT_GROUP = {
     "원안가결": "가결", "수정가결": "가결", "대안반영폐기": "대안에 반영", "수정안반영폐기": "대안에 반영",
@@ -82,8 +81,8 @@ def normalize_sns(row):
     return {k: v for k, v in mapping.items() if v}
 
 
-def profile_from_current(row, all_row=None, sns_row=None, as_of=None):
-    """현직 인적사항(nwvrqwxyaytdsfvhu)과 통합명부(ALLNAMEMBER)·SNS를 도메인 프로필로 정규화한다."""
+def profile_from_current(row, all_row=None, sns_row=None, as_of=None, is_current=True):
+    """현직·명부 스냅샷(nwvrqwxyaytdsfvhu)과 통합명부(ALLNAMEMBER)·SNS를 도메인 프로필로 정규화한다."""
     all_row = all_row or {}
     return {
         "mona_code": clean_optional(row.get("MONA_CD")),
@@ -100,7 +99,7 @@ def profile_from_current(row, all_row=None, sns_row=None, as_of=None):
         "homepage": normalize_http_url(row.get("HOMEPAGE")),
         "sns": normalize_sns(sns_row),
         "photo_url": normalize_pic_url(all_row.get("NAAS_PIC")),
-        "is_current": True,
+        "is_current": is_current,
         "as_of": as_of,
     }
 
@@ -129,11 +128,12 @@ def profile_from_all(row, sns_row=None, as_of=None):
 
 def main():
     folder = RAW / "assembly"
-    if not (folder / "manifest.json").exists():
+    if not (folder / "members_current.json").exists():
         print("열린국회정보 자료 없음 — collect_assembly.py를 먼저 실행", file=sys.stderr)
         return
-    manifest_data = json.loads((folder / "manifest.json").read_text())
-    fetched_at = (manifest_data.get("files") or [{}])[0].get("fetched_at")
+    files = {f["file"]: f for f in json.loads((folder / "manifest.json").read_text())["files"]}
+    fetched_at = files["members_current.json"]["fetched_at"]
+    roster_date = fetched_at[:10]
     members = json.loads((folder / "members_current.json").read_text())
     all_members_path = folder / "members_all.json"
     all_members = json.loads(all_members_path.read_text()) if all_members_path.exists() else []
@@ -141,30 +141,33 @@ def main():
     sns_path = folder / "members_sns.json"
     sns_rows = json.loads(sns_path.read_text()) if sns_path.exists() else []
     sns_by_code = {m["MONA_CD"]: m for m in sns_rows if m.get("MONA_CD")}
-    bills = {age: json.loads((folder / f"bills_{age}.json").read_text()) for age in ("21", "22")}
+    bills = {age: json.loads((folder / f"bills_{age}.json").read_text()) for age in ("21", "22") if (folder / f"bills_{age}.json").exists()}
     subjects = [s for s in json.loads((NORMALIZED / "subjects.json").read_text()) if s["type"] == "LEGISLATOR"]
 
-    # 현직 의원 ↔ 기존 주체, 미연결 현직 의원은 공식 MONA_CD 기반 주체로 보존
     by_term = {t: [s for s in subjects if t in s.get("terms", {})] for t in ("제21대", "제22대")}
-    member_name_count = Counter(m["HG_NM"] for m in members)
     code_to_sid, matched = {}, {}
-    unmatched_current = 0
+    observations = defaultdict(list)
+    if (folder / "rosters").exists():
+        for snapshot in sorted((folder / "rosters").glob("*.json")):
+            for m in json.loads(snapshot.read_text()):
+                observations[m["MONA_CD"]].append((snapshot.name[:10], m))
+    current_codes = {m["MONA_CD"] for m in members if m.get("MONA_CD")}
     for m in members:
-        code = clean_optional(m.get("MONA_CD"))
-        if not code:
-            continue
-        cands = [s for s in by_term["제22대"] if base_name(s["name"]) == m["HG_NM"]]
-        exact = [s for s in cands if district_rest(s["terms"]["제22대"].get("district")) == district_rest(m["ORIG_NM"])]
-        if len(exact) == 1:
-            sid, how = exact[0]["id"], "이름·지역구 일치"
-        elif len(cands) == 1 and member_name_count[m["HG_NM"]] == 1:
-            sid, how = cands[0]["id"], "이름 일치(지역구 표기 다름)"
+        if m.get("MONA_CD"):
+            observations[m["MONA_CD"]].append((roster_date, m))
+    for code, history in observations.items():
+        m = history[-1][1]
+        cands = [s for s in by_term["제22대"] if base_name(s["name"]) == m["HG_NM"] and
+                 seat_key(s["terms"]["제22대"].get("district")) == seat_key(m["ORIG_NM"])]
+        if len(cands) == 1:
+            sid, how = cands[0]["id"], "이름·선거구 일치"
         else:
-            sid, how = f"mona-{code.lower()}", "현직 명부(정치자금 미연결)"
-            unmatched_current += 1
+            sid, how = "mona-" + code, "국회 의원코드"
         code_to_sid[code] = sid
+        is_current = code in current_codes
         matched[sid] = {
-            "profile": profile_from_current(m, all_by_code.get(code), sns_by_code.get(code), as_of=fetched_at),
+            "observations": [{"asOf": day, "district": row["ORIG_NM"], "party": row.get("POLY_NM")} for day, row in history],
+            "profile": profile_from_current(m, all_by_code.get(code), sns_by_code.get(code), as_of=fetched_at, is_current=is_current),
             "match": how,
         }
 
@@ -176,10 +179,10 @@ def main():
             cands = [s for s in by_term[term] if s["id"] not in matched and base_name(s["name"]) == m.get("NAAS_NM")]
             if not cands:
                 continue
-            districts = [district_rest(part) for part in (m.get("ELECD_NM") or "").split("/") if part.strip()]
-            exact = [s for s in cands if district_rest(s["terms"][term].get("district")) in districts]
+            districts = [seat_key(part) for part in (m.get("ELECD_NM") or "").split("/") if part.strip()]
+            exact = [s for s in cands if seat_key(s["terms"][term].get("district")) in districts]
             if len(exact) == 1:
-                sid, how = exact[0]["id"], f"{term} 통합명부 이름·지역구 일치"
+                sid, how = exact[0]["id"], f"{term} 통합명부 이름·선거구 일치"
             elif len(cands) == 1 and term_name_count[m.get("NAAS_NM")] == 1:
                 sid, how = cands[0]["id"], f"{term} 통합명부 이름 일치"
             else:
@@ -190,7 +193,7 @@ def main():
                 "match": how,
             }
 
-    # 이름 → 의원 코드 (대수별). 한 이름에 코드가 둘 이상이면 동명이인이 있으므로 이름으로 연결하지 않는다.
+    # 대수별로 이름에 대응하는 코드를 모은다. 코드가 여럿이면 이름만으로는 의원을 특정할 수 없다.
     codes_by_name = defaultdict(lambda: defaultdict(set))
     parties_by_code = defaultdict(lambda: defaultdict(set))
     for age, rows in bills.items():
@@ -205,6 +208,24 @@ def main():
                     codes_by_name[age][name].add(mona)
                     parties_by_code[age][mona].add(party)
 
+    # A returning member may have changed seats. A unique historical member code
+    # in official roll calls and bills identifies the earlier accounting subject.
+    for code, sid in list(code_to_sid.items()):
+        if not sid.startswith("mona-"):
+            continue
+        profile = matched[sid].get("profile") or {}
+        name = profile.get("name")
+        if not name:
+            continue
+        for age in ("22", "21"):
+            candidates = [s["id"] for s in by_term[f"제{age}대"] if base_name(s["name"]) == name]
+            if codes_by_name[age][name] == {code} and len(candidates) == 1 and candidates[0] not in matched:
+                target = candidates[0]
+                matched[target] = matched.pop(sid)
+                matched[target]["match"] = f"제{age}대 동일 의원코드·성명"
+                code_to_sid[code] = target
+                break
+
     linked = set(code_to_sid.values())
 
     def by_name_ok(age, name, code, names, by_name):
@@ -212,7 +233,7 @@ def main():
                 and len(codes_by_name[age][name] - set(code_to_sid)) <= 1)
 
     def by_party(age, name, code):
-        """동명이인: 이 의원 코드의 표결 정당이 한결같고, 같은 이름·같은 정당 주체가 하나뿐이면 연결한다."""
+        """동명이인은 해당 대수의 표결 정당이 하나이고 같은 이름·정당에 해당하는 회계와 의원 코드를 각각 한 사람으로 좁힐 수 있을 때만 연결한다(예: 제21대 김병욱 두 명)."""
         if len(parties_by_code[age][code]) != 1:
             return None
         term, party = f"제{age}대", next(iter(parties_by_code[age][code]))
@@ -255,6 +276,7 @@ def main():
     votes = defaultdict(lambda: defaultdict(Counter))
     vote_list = defaultdict(lambda: defaultdict(list))
     vstats = Counter()
+    latest_vote = {}
     for age in ("21", "22"):
         vdir = folder / "votes" / age
         if not vdir.exists():
@@ -265,6 +287,9 @@ def main():
         for p in vdir.glob("*.json"):
             rec = json.loads(p.read_text())
             vstats[f"{age}_bills"] += 1
+            day = (rec.get("VOTE_DATE") or "")[:8]
+            if day and day > latest_vote.get(age, ""):
+                latest_vote[age] = day
             for mona, name, _party, result in rec["votes"]:
                 sid = code_to_sid.get(mona)
                 if sid is None and name and by_name_ok(age, name, mona, names, by_name):
@@ -296,7 +321,7 @@ def main():
                 cast = cnt["찬성"] + cnt["반대"] + cnt["기권"]
                 entry["votes"][age] = {
                     "counts": dict(cnt), "total": sum(cnt.values()), "participation": cast / sum(cnt.values()) if cnt else None,
-                    # 반대·기권은 모두, 나머지는 최근 20건만 저장해 발행 데이터 크기를 제한한다.
+                    # 정적 사이트의 파일 크기를 줄이기 위해 최근 목록은 20건만 싣고, 반대·기권은 별도 목록에 모두 싣는다.
                     "dissent": [[d[:4] + "-" + d[4:6] + "-" + d[6:8] if len(d) == 8 else d, n, r] for d, n, r, _ in lst if r in ("반대", "기권")],
                     "recent": [[d[:4] + "-" + d[4:6] + "-" + d[6:8] if len(d) == 8 else d, n, r] for d, n, r, _ in lst[:20]],
                 }
@@ -304,13 +329,18 @@ def main():
 
     summary = {
         "members_current": len(members),
-        "members_matched": len(matched),
-        "members_unmatched_current": unmatched_current,
+        "members_matched": sum(not code_to_sid[code].startswith("mona-") for code in current_codes),
         "members_with_photo": sum(1 for v in matched.values() if (v.get("profile") or {}).get("photo_url")),
         "votes": dict(vstats),
         "bills": {age: len(rows) for age, rows in bills.items()},
         "attribution": dict(stats),
         "fetched_at": fetched_at,
+        "billDates": {
+            age: {"checkedAt": files[f"bills_{age}.json"]["fetched_at"],
+                  "latest": max((b.get("PROPOSE_DT") or "" for b in rows), default=None)}
+            for age, rows in bills.items() if f"bills_{age}.json" in files
+        },
+        "voteDates": {age: f"{day[:4]}-{day[4:6]}-{day[6:8]}" for age, day in latest_vote.items()},
     }
     (NORMALIZED / "assembly.json").write_text(json.dumps({"summary": summary, "subjects": out}, ensure_ascii=False))
     print(json.dumps(summary, ensure_ascii=False), file=sys.stderr)

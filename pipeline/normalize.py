@@ -1,13 +1,12 @@
-"""Raw/Staging → Normalized 계층.
+"""KA-money 회계보고와 지방의회 집행 내역을 공통 형식으로 정규화한다.
 
-입력
-  data/raw/ka-money/*_income_expense.xlsx  (국회의원 정치자금, OCR 데이터)
-  data/staging/{gwanak,mapo}.jsonl          (지방의회 업무추진비, 파서 출력)
-출력 (data/normalized/)
-  expenditures.jsonl   개별 지출 (재원·회계유형별, 금액을 서로 합산하지 않음)
-  subjects.json        지출 주체 (의원 / 의회 직책 / 위원회 / 사무국)
-  merchants.json       거래처 (사업자번호 > 상호+지역 > 상호 순으로 식별)
-  documents.json       원본 문서 (모든 지출은 doc_id로 원본까지 추적 가능)
+국회의원 정치자금은 data/raw/ka-money/의 수입·지출 엑셀에서 읽는다.
+지방의회 경비는 등록된 의회별 data/staging/<slug>.jsonl과 OCR 추출 행을 읽는다.
+결과는 data/normalized/에 저장한다.
+  expenditures.jsonl   재원·회계 유형을 구분한 개별 지출
+  subjects.json        지출 주체(의원·의회 직책·위원회·사무국 등)
+  merchants.json       사업자번호, 상호와 지역, 상호 순으로 식별한 거래처
+  documents.json       지출의 doc_id로 찾을 수 있는 원본 문서 정보
   funding_types.json   재원·회계 유형
 """
 import json
@@ -18,6 +17,7 @@ from datetime import date, datetime, timedelta
 
 import openpyxl
 
+from ka_catalog import workbook
 from councils import load_registry
 from ocr_overlay import load_rows as load_ocr_rows
 
@@ -71,8 +71,8 @@ ACCOUNT_PREFIX = {"후": "후원회기부금", "자": "자산", "보": "보조�
 PAYMENT_RE = re.compile(r"(체크카드|신용카드|카드|계좌입금|계좌이체|자동이체|이체|현금|기타)")
 INDIVIDUAL_CATEGORIES = ("인건비_",)
 
-# 지방의회 전·후반기 (직책 보유자가 바뀌는 단위). 대수는 의회마다 다르다:
-# 2018년 개원 의회가 기초의회(구의회)는 제8대, 서울특별시의회는 제10대 (councils.py의 term_base_2018).
+# 지방의회는 전·후반기에 직책 보유자가 바뀔 수 있어 대수와 전·후반기를 함께 구분한다.
+# 2018년 7월에 개원한 구의회는 제8대, 서울특별시의회는 제10대다(councils.py의 term_base_2018).
 
 
 def council_term(d, source_id):
@@ -82,16 +82,6 @@ def council_term(d, source_id):
     s, e = (date(start_year, 7, 1), date(start_year + 2, 6, 30)) if first_half else (date(start_year + 2, 7, 1), date(start_year + 4, 6, 30))
     return f"제{n}대 {'전반기' if first_half else '후반기'}", s.isoformat(), e.isoformat()
 
-KA_FILES = {  # 같은 대수는 나중 파일의 정당·지역구가 앞의 것을 덮어쓴다 (연도 오름차순)
-    "23": {"file": "2023_KAPF_income_expense.xlsx", "src_name": "2023_KAPF_수입지출.xlsx", "assembly": "제21대",
-           "year": 2023, "period": ("2023-01-01", "2023-12-31")},
-    "21": {"file": "2024_KAPF-21_income_expense.xlsx", "src_name": "2024_KAPF-21_수입지출.xlsx", "assembly": "제21대",
-           "year": 2024, "period": ("2024-01-01", "2024-12-31"), "term_end": "2024-05-29"},
-    "22": {"file": "2024_KAPF-22_income_expense.xlsx", "src_name": "2024_KAPF-22_수입지출.xlsx", "assembly": "제22대",
-           "year": 2024, "period": ("2024-01-01", "2024-12-31"), "term_start": "2024-05-30"},
-    "25": {"file": "2025_KAPF_income_expense.xlsx", "src_name": "2025_KAPF_수입지출.xlsx", "assembly": "제22대",
-           "year": 2025, "period": ("2025-01-01", "2025-12-31"), "doc_id": "ka:2025-22", "expense_src": "2025_KAPF.xlsx"},
-}
 
 
 def funding_type_of(budget_item):
@@ -197,15 +187,17 @@ def load_ka():
     manifest = {m["filename"]: m for m in json.loads((RAW / "ka-money" / "manifest.json").read_text())}
     rows, subjects, documents = [], {}, []
     in_2023 = set()
-    for term, meta in KA_FILES.items():
+    reports = [r for name in manifest if (r := workbook(name)) and r["detailed"]]
+    for meta in sorted(reports, key=lambda r: r["id"]):
+        term = meta["key"]
         if meta["src_name"] not in manifest:
             print(f"  (skip KA-money {meta['src_name']}: not downloaded)", file=sys.stderr)
             continue
         m = manifest[meta["src_name"]]
         expense_cats = expense_categories(meta, manifest)
-        doc_id = meta.get("doc_id") or (f"ka:{meta['year']}-{term}" if term != "23" else "ka:2023")
+        doc_id = meta["id"]
         documents.append({
-            "doc_id": doc_id, "source_id": "ka-money",
+            "doc_id": doc_id, "source_id": "ka-money", "assembly": meta["assembly"],
             "title": f"국회의원 정치자금 수입·지출 ({meta['year']}, {meta['assembly']} 회계보고분)",
             "url": m["github_url"], "sha256": m["sha256"], "fetched_at": m["fetched_at"],
             "format": "XLSX (OCR 정제본)", "period": f"{meta['period'][0]} ~ {meta['period'][1]}",
@@ -238,7 +230,9 @@ def load_ka():
                 "id": sid, "type": "LEGISLATOR", "name": clean_text(g(r, "name")), "official_no": int(oid),
                 "org": "국회", "terms": {}, "funding_types": ["POLITICAL_FUND"],
             })
-            s["terms"][meta["assembly"]] = {"party": clean_text(g(r, "party")), "district": clean_text(g(r, "district"))}
+            info = {"party": clean_text(g(r, "party")), "district": clean_text(g(r, "district"))}
+            s.setdefault("report_terms", {})[doc_id] = info
+            s["terms"][meta["assembly"]] = info
             if term == "23":
                 in_2023.add(sid)
             cat, exp, inc = g(r, "cat"), g(r, "exp"), g(r, "inc")
@@ -259,10 +253,24 @@ def load_ka():
                 biztype=g(r, "biztype"), receipt=g(r, "receipt"), cat=cat, account=account_label(g(r, "account")),
                 doc_id=doc_id, period=meta["period"],
             ))
+        if meta["year"] >= 2025:
+            # The companion expense-only workbook is independently published.
+            expense_name = meta["src_name"].replace("_수입지출", "")
+            if expense_name not in manifest:
+                raise ValueError(f"{doc_id} 대조용 지출 파일 없음")
+            check = openpyxl.load_workbook(ROOT / manifest[expense_name]["local_path"], read_only=True, data_only=True)
+            check_rows = check.worksheets[0].values
+            fields = next(check_rows)
+            amount_index = fields.index("지출액")
+            amounts = [to_int(row[amount_index]) for row in check_rows if row[fields.index("의원번호")] is not None]
+            check.close()
+            actual = [r["amount"] for r in rows if r["doc_id"] == doc_id]
+            if None in amounts or len(actual) != len(amounts) or sum(actual) != sum(amounts):
+                raise ValueError(f"{doc_id} 지출 파일 건수·금액 대조 실패")
         wb.close()
     # 2024년 상반기(제21대 회계) 파일에는 제22대 총선 예비후보자의 회계도 들어 있다.
     # 2023년(현직 의원만 수록) 자료가 없는 사람은 제21대 의원이 아니라 예비후보 기간 회계로 본다.
-    if any(m.get("year") == 2023 for m in KA_FILES.values()) and in_2023:
+    if in_2023:
         for sid, s in subjects.items():
             if "제21대" in s["terms"] and sid not in in_2023:
                 s["precandidate"] = s["terms"].pop("제21대")
@@ -459,8 +467,9 @@ def load_council(source_id):
 
 # ---------------------------------------------------------------- 중복 수록 정리
 def mark_cross_document_duplicates(exps):
-    """지방의회가 같은 거래를 서로 다른 공개 파일에 다시 실은 경우, 먼저 실린 행만 합계에 넣는다.
-    (같은 파일 안의 반복은 실제 반복 거래일 수 있어 그대로 둔다. 정치자금은 영수증 번호로 구분하므로 대상 아님.)"""
+    """지방의회 거래가 다른 문서에 다시 실리면 처음 읽은 행을 가리키는 duplicate_of를 기록한다.
+    OCR 문구를 정정해도 같은 거래로 식별할 수 있도록 거래처와 목적은 정정 전 값으로 비교한다.
+    같은 문서 안의 반복은 실제 반복 결제일 수 있어 보존하고, 영수증 번호를 쓰는 정치자금은 이 비교에서 제외한다."""
     seen = {}
     n = 0
     for e in exps:
@@ -541,7 +550,7 @@ def assign_merchants(exps):
         e["_key"] = k
         if e["_bizno"] and k:
             bizno_keys[e["_bizno"]][k] += 1
-    # OCR로 잘못 읽힌 사업자번호: 같은 번호의 대표 상호와 글자가 전혀 겹치지 않으면 번호를 신뢰하지 않는다
+    # OCR에서 번호를 잘못 읽으면 서로 다른 업체가 하나로 묶일 수 있어, 해당 번호의 대표 상호와 names_related로 대조한다.
     for e in exps:
         if e["_bizno"] and e["_key"]:
             main_key = bizno_keys[e["_bizno"]].most_common(1)[0][0]
@@ -579,7 +588,7 @@ def assign_merchants(exps):
                 alias_region[(k, e["_region"])][e["_bizno"]] += 1
 
     # 주소가 없는 행: 같은 공개 자료(source)에서 같은 상호가 한 시·군·구에서만 나오면 그 지역의 거래처로 본다
-    # (예: 서울시의회 '서울시청매점'이 주소 있는 행과 없는 행으로 갈라지던 문제)
+    # 예를 들어 서울시의회 ‘서울시청매점’은 주소가 빠진 행도 같은 거래처에 연결한다.
     src_key_regions = defaultdict(Counter)
     for e in exps:
         if e["_key"] and e["_region"]:
