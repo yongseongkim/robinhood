@@ -10,7 +10,8 @@ if [[ "${1:-}" != "--no-fetch" ]]; then
   $PY pipeline/collect_assembly.py   # 열린국회정보 (credentials.yaml의 인증키 필요, 없으면 건너뜀)
   $PY pipeline/collect_votes.py      # 본회의 표결: 새로 처리된 의안만 받음 (처음엔 약 1.5시간, 1초에 1회)
   $PY pipeline/collect_fiscal.py     # 열린재정 나라 살림 (openfiscal_api_key 필요, 없으면 건너뜀)
-  $PY pipeline/collect_assets.py     # 국회공보 정기재산공개 PDF (최신 호만, 이미 받았으면 건너뜀)
+  $PY pipeline/collect_assets.py     # 국회공보 정기·수시 재산공개 PDF (이미 받은 호는 건너뜀)
+  $PY pipeline/public_records.py collect --term 22 || echo "의원 공개기록 수집 일부 건너뜀 (기존 스냅샷 유지)"
   $PY pipeline/collect_gwanak.py
   $PY pipeline/collect_mapo.py
   $PY pipeline/collect_seoul.py
@@ -36,8 +37,9 @@ else
 fi
 $PY pipeline/normalize.py
 $PY pipeline/detect.py
-$PY pipeline/assembly.py           # 의정활동 ↔ 의원 연결
-$PY pipeline/parse_assets.py       # 국회의원 재산 (항목 합계·총계 검증, 부동산 위치는 읍·면·동까지만)
+$PY pipeline/assembly.py           # 의정활동·SNS·공식 프로필 ↔ 의원 연결
+$PY pipeline/parse_assets.py       # 국회의원 정기·수시 재산 (항목 합계·총계 검증, 부동산 위치는 읍·면·동까지만)
+$PY pipeline/normalize_public_records.py  # 겸직·국외활동·연구용역·보도자료 스냅샷 → 도메인 레코드 정규화
 if [[ "${ROBINHOOD_SKIP_LEGACY_SITE:-0}" != "1" ]]; then
   $PY pipeline/build_site.py
 fi

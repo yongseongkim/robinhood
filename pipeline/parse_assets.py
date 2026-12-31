@@ -170,9 +170,9 @@ def check(p):
 
 
 def link(people):
-    """국회의원 → 정치자금 주체(id)·정당·지역구.
-    공개 시점(3월)의 제22대 의원이므로 정치자금 자료의 제22대 주체 중 이름이 한 명뿐일 때 연결한다
-    (그 뒤 지방선거 등으로 의원직을 그만둔 사람도 연결된다). 주체가 없으면(승계 의원 등) 현직 명단의 정당만 붙인다."""
+    """국회의원 → 정치자금 주체(id) 또는 현직 MONA_CD 주체(mona-*)·정당·지역구.
+    제22대 정치자금 주체 중 이름이 유일하면 연결하고, 정치자금 미연결 현직 의원(보궐·승계)은
+    현직 명단에서 이름이 유일할 때 mona-<코드> 주체로 연결한다."""
     subjects = json.loads((NORMALIZED / "subjects.json").read_text())
     by_name = defaultdict(list)
     for sj in subjects:
@@ -189,9 +189,46 @@ def link(people):
             p["sid"], p["party"], p["district"] = cands[0]["id"], t.get("party"), t.get("district")
             continue
         mems = mem_by_name.get(p["name"], [])
-        p["sid"] = None
-        p["party"] = mems[0]["POLY_NM"] if len(mems) == 1 else None
-        p["district"] = mems[0]["ORIG_NM"] if len(mems) == 1 else None
+        if len(mems) == 1:
+            code = (mems[0].get("MONA_CD") or "").strip()
+            p["sid"] = f"mona-{code.lower()}" if code else None
+            p["party"] = mems[0].get("POLY_NM")
+            p["district"] = mems[0].get("ORIG_NM")
+        else:
+            p["sid"], p["party"], p["district"] = None, None, None
+
+
+def format_person(p, *, disclosure_kind="regular", source_meta=None):
+    won = lambda v: None if v is None else v * 1000
+    probs = check(p)
+    realestate = []
+    for it in p["items"]:
+        if it["cat"] not in ("토지", "건물"):
+            continue
+        sido, sgg, emd = location(it["desc"])
+        realestate.append({"cat": it["cat"], "relation": it["relation"], "kind": it["kind"], "sido": sido, "sgg": sgg, "emd": emd,
+                           "area": areas(it["desc"]), "lease": bool(re.search(r"전세|임차", it["kind"])),
+                           "prev": won(it["prev"]), "cur": won(it["cur"]), "reason": it["reason"]})
+    refused = [it["relation"] for it in p["items"] if it["cat"] == "고지거부" and "고지거부" in it["desc"]]
+    crypto = [it for it in p["items"] if it["cat"] == "가상자산"]
+    t = p["total"] or [None] * 6
+    record = {
+        "name": p["name"], "position": p["position"], "sid": p["sid"], "party": p["party"], "district": p["district"], "page": p["page"],
+        "disclosureKind": disclosure_kind,
+        "total": {"prev": won(t[0]), "inc": won(t[1]), "dec": won(t[2]), "cur": won(t[3]), "change": won(t[4]), "valuation": won(t[5])},
+        "cats": {c: {"prev": won(v[0]), "cur": won(v[3])} for c, v in p["cats"].items() if c != "고지거부"},
+        "realestate": realestate, "refused": refused, "cryptoCount": len(crypto), "checked": not probs,
+    }
+    if source_meta is not None:
+        record["source"] = source_meta
+    return record, probs
+
+
+def issue_kind(entry):
+    if entry.get("kind") in ("regular", "occasional"):
+        return entry["kind"]
+    title = entry.get("title") or ""
+    return "occasional" if ("수시" in title and "정기" not in title) else "regular"
 
 
 def main():
@@ -199,41 +236,65 @@ def main():
     if not manifest:
         print("재산공개 PDF 없음 — collect_assets.py를 먼저 실행", file=sys.stderr)
         return
-    issue = max(manifest, key=lambda m: m["date"])
+    regulars = [m for m in manifest if issue_kind(m) == "regular"]
+    if not regulars:
+        print("정기재산공개 PDF 없음", file=sys.stderr)
+        return
+    issue = max(regulars, key=lambda m: m["date"])
     raw = parse(SRC / issue["file"])
     members = [p for p in raw if p["position"] in MEMBER_POS]
     link(members)
-    won = lambda v: None if v is None else v * 1000
     out, problems = [], {}
     for p in members:
-        probs = check(p)
+        record, probs = format_person(p, disclosure_kind="regular")
         if probs:
             problems[p["name"]] = probs
-        realestate = []
-        for it in p["items"]:
-            if it["cat"] not in ("토지", "건물"):
-                continue
-            sido, sgg, emd = location(it["desc"])
-            realestate.append({"cat": it["cat"], "relation": it["relation"], "kind": it["kind"], "sido": sido, "sgg": sgg, "emd": emd,
-                               "area": areas(it["desc"]), "lease": bool(re.search(r"전세|임차", it["kind"])),
-                               "prev": won(it["prev"]), "cur": won(it["cur"]), "reason": it["reason"]})
-        refused = [it["relation"] for it in p["items"] if it["cat"] == "고지거부" and "고지거부" in it["desc"]]
-        crypto = [it for it in p["items"] if it["cat"] == "가상자산"]
-        t = p["total"] or [None] * 6
-        out.append({
-            "name": p["name"], "position": p["position"], "sid": p["sid"], "party": p["party"], "district": p["district"], "page": p["page"],
-            "total": {"prev": won(t[0]), "inc": won(t[1]), "dec": won(t[2]), "cur": won(t[3]), "change": won(t[4]), "valuation": won(t[5])},
-            "cats": {c: {"prev": won(v[0]), "cur": won(v[3])} for c, v in p["cats"].items() if c != "고지거부"},
-            "realestate": realestate, "refused": refused, "cryptoCount": len(crypto), "checked": not probs,
-        })
-    report = {"people": len(out), "linked": sum(1 for p in out if p["sid"]), "items": sum(len(p["items"]) for p in members),
-              "realestate": sum(len(p["realestate"]) for p in out), "problems": problems,
-              "unlinked": [p["name"] for p in out if not p["sid"]]}
+        out.append(record)
+
+    # 정기공개 이후 발행된 수시재산공개는 연도별 순위 집합(people)과 분리해 occasional에 적재한다.
+    occasional_issues = sorted(
+        (m for m in manifest if issue_kind(m) == "occasional" and m["date"] >= issue["date"] and (SRC / m["file"]).exists()),
+        key=lambda m: m["date"],
+        reverse=True,
+    )
+    occasional_out = []
+    occasional_problems = {}
+    for occ_issue in occasional_issues:
+        occ_raw = parse(SRC / occ_issue["file"])
+        occ_members = [p for p in occ_raw if p["position"] in MEMBER_POS]
+        link(occ_members)
+        occ_source = {
+            "title": occ_issue["title"],
+            "published": occ_issue["date"],
+            "basis": occ_issue["date"] + " 공보 수시공개",
+            "url": occ_issue["url"],
+            "sha256": occ_issue["sha256"],
+            "listPage": occ_issue["list_page"],
+        }
+        for p in occ_members:
+            record, probs = format_person(p, disclosure_kind="occasional", source_meta=occ_source)
+            if probs:
+                occasional_problems[f"{occ_issue['date']}:{p['name']}"] = probs
+            occasional_out.append(record)
+
+    report = {
+        "people": len(out),
+        "linked": sum(1 for p in out if p["sid"]),
+        "items": sum(len(p["items"]) for p in members),
+        "realestate": sum(len(p["realestate"]) for p in out),
+        "problems": problems,
+        "unlinked": [p["name"] for p in out if not p["sid"]],
+        "occasional_issues": len(occasional_issues),
+        "occasional_people": len(occasional_out),
+        "occasional_problems": occasional_problems,
+    }
     (NORMALIZED / "assets.json").write_text(json.dumps({
         "source": {"title": issue["title"], "notice": "국회공직자윤리위원회공고 제2026-3호" if "2026-54" in issue["title"] else None,
                    "published": issue["date"], "basis": f"{int(issue['date'][:4]) - 1}-12-31", "url": issue["url"], "sha256": issue["sha256"],
                    "listPage": issue["list_page"]},
-        "people": out, "report": report}, ensure_ascii=False))
+        "people": out,
+        "occasional": occasional_out,
+        "report": report}, ensure_ascii=False))
     print(json.dumps({k: (v if not isinstance(v, (dict, list)) else len(v)) for k, v in report.items()}, ensure_ascii=False), file=sys.stderr)
     for name, probs in list(problems.items())[:15]:
         print(f"  확인 필요 {name}: {probs}", file=sys.stderr)

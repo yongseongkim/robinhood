@@ -5,18 +5,25 @@ from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .config import Settings, settings
 from .db import DatasetUnavailable, connect, payload
+from .news import NewsService
+from .photos import PhotoCache
 from .repository import NotFound
 from .scopes import FUNDS, period, report_period
 from .services import Dashboard
 from .job_store import history, latest
 
 
-def create_app(config: Settings = settings):
+def create_app(
+    config: Settings = settings,
+    *,
+    photo_cache: PhotoCache | None = None,
+    news_service: NewsService | None = None,
+):
     app = FastAPI(
         title="나랏일보고서 API",
         version="0.2.0",
@@ -24,6 +31,8 @@ def create_app(config: Settings = settings):
         openapi_url="/api/openapi.json",
     )
     app.add_middleware(GZipMiddleware, minimum_size=1000)
+    photos = photo_cache or PhotoCache(config)
+    news = news_service or NewsService(config)
 
     @app.exception_handler(NotFound)
     async def not_found(_, error):
@@ -166,6 +175,58 @@ def create_app(config: Settings = settings):
             else council_scope(repo, year, funding, start, end)
         )
         return repo.profile(sid, scope, page)
+
+    @app.get("/api/v1/subjects/{sid}/photo")
+    def subject_photo(sid: str, repo: Repo):
+        source_url = repo.member_photo_source(sid)
+        if not source_url:
+            raise NotFound("프로필 사진이 등록되지 않았습니다.")
+        result = photos.get(source_url)
+        if not result:
+            raise NotFound("프로필 사진을 불러오지 못했습니다.")
+        image_bytes, media_type = result
+        return Response(
+            content=image_bytes,
+            media_type=media_type,
+            headers={
+                "Cache-Control": f"public, max-age={config.photo_cache_ttl_seconds}",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    @app.get("/api/v1/subjects/{sid}/news")
+    def subject_news(
+        sid: str,
+        repo: Repo,
+        limit: int = Query(10, ge=1, le=20),
+    ):
+        context = repo.member_news_context(sid)
+        if not context:
+            return {
+                "subjectId": sid,
+                "status": "unsupported",
+                "query": "",
+                "source": None,
+                "sourceLabel": "미지원 대상",
+                "fetchedAt": None,
+                "disclaimer": "국회의원 프로필에서만 관련 외부 뉴스를 조회합니다.",
+                "items": [],
+            }
+        return news.fetch(
+            sid=context["sid"],
+            name=context["name"],
+            is_current=context["isCurrent"],
+            limit=limit,
+        )
+
+    @app.get("/api/v1/subjects/{sid}/records")
+    def subject_records(
+        sid: str,
+        repo: Repo,
+        category: str = Query("", max_length=40),
+        limit: int = Query(50, ge=1, le=200),
+    ):
+        return repo.legislator_records(sid, category=category, limit=limit)
 
     @app.get("/api/v1/councils")
     def councils(

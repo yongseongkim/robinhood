@@ -16,6 +16,8 @@ from psycopg.types.json import set_json_loads
 
 TABLES = (
     "subjects",
+    "legislator_profiles",
+    "legislator_records",
     "merchants",
     "documents",
     "extras",
@@ -27,6 +29,8 @@ DELETE_ORDER = (
     "findings",
     "transactions",
     "extras",
+    "legislator_records",
+    "legislator_profiles",
     "subjects",
     "merchants",
     "documents",

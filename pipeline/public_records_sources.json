@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "checked_at": "2026-11-17",
+  "sources": {
+    "political-funds": {
+      "name": "국회의원 정치자금 수입·지출",
+      "mode": "existing",
+      "url": "https://github.com/OhmyNews/KA-money",
+      "commands": [["pipeline/collect_ka_money.py"]],
+      "note": "선관위 보고서를 정제한 2차 자료. 개인의 전체 소비가 아니며 보고연도별로 비교한다."
+    },
+    "assets": {
+      "name": "국회공보 정기재산공개",
+      "mode": "existing",
+      "url": "https://www.assembly.go.kr/portal/cnts/cntsNamgzn/gongbo.do",
+      "commands": [["pipeline/collect_assets.py"]],
+      "note": "기존 수집기는 최신 정기공개 PDF를 받는다. 수시공개와 과거 전 기간을 수집하지 않는다."
+    },
+    "assembly": {
+      "name": "현직 의원·대표발의 법안",
+      "mode": "existing",
+      "url": "https://open.assembly.go.kr",
+      "credential": "assembly_api_key",
+      "commands": [["pipeline/collect_assembly.py"]],
+      "note": "기존 수집기의 제21·22대 범위. 연락처·보좌진·생년월일은 제외한다."
+    },
+    "votes": {
+      "name": "본회의 표결",
+      "mode": "existing",
+      "url": "https://open.assembly.go.kr/portal/openapi/nojepdqqaweusdfbi",
+      "credential": "assembly_api_key",
+      "commands": [["pipeline/collect_votes.py"]],
+      "note": "최초 실행에 오래 걸릴 수 있다. 표결 미참여를 회의 결석으로 해석하지 않는다."
+    },
+    "side-jobs": {
+      "name": "국회의원 겸직 결정 내역",
+      "mode": "assembly_api",
+      "url": "https://www.data.go.kr/data/15125943/openapi.do",
+      "dataset_id": "OHAC6C000892WC13765",
+      "service": "nahfbzwvatmaxscwq",
+      "term_param": "ORD_NUM",
+      "term_format": "{term}대",
+      "fields": ["ORD_NUM", "YR", "OPB_DAY", "PN", "CCOF_INST_NM", "PSIT_NM", "CCOF_PSB_YN_CD"],
+      "required_fields": ["ORD_NUM", "PN", "CCOF_INST_NM", "CCOF_PSB_YN_CD"],
+      "date_fields": ["OPB_DAY"],
+      "year_fields": ["YR"],
+      "note": "공개된 결정 내역이며 현재 겸직 유지 여부나 위법 여부를 자동 판단하지 않는다."
+    },
+    "trips": {
+      "name": "국회의원 직무상 국외활동 신고 내역",
+      "mode": "assembly_api",
+      "url": "https://www.data.go.kr/data/15125961/openapi.do",
+      "dataset_id": "O87UNV000897E818234",
+      "service": "nasnutdbapnfphwyr",
+      "term_param": "UNIT_CD",
+      "term_format": "100{term:03d}",
+      "fields": ["UNIT_CD", "PN", "PURP_RSON", "SCH_DYS", "DSTN_NM", "EXPNS_SUPPT_INST_NM", "REPORT_YN", "UNIT_NM"],
+      "required_fields": ["UNIT_CD", "PN", "SCH_DYS", "EXPNS_SUPPT_INST_NM"],
+      "date_fields": [],
+      "note": "일정은 원문 문자열을 보존한다. 실제 집행액은 없으며 결과보고서 유무도 제공 시점의 상태다."
+    },
+    "research": {
+      "name": "국회의원 소규모 연구용역 결과보고서",
+      "mode": "assembly_api",
+      "url": "https://www.data.go.kr/data/15125951/openapi.do",
+      "dataset_id": "O8685D0008489413266",
+      "service": "nfvmtaqoaldzhobsw",
+      "term_param": "UNIT_CD",
+      "term_format": "100{term:03d}",
+      "fields": ["RPT_NO", "YEAR", "FILE_ID", "RPT_TITLE", "RG_DE", "UNIT_CD", "UNIT_NM", "ASBLM_NM", "QUARTER", "DIV_NM"],
+      "required_fields": ["UNIT_CD", "ASBLM_NM", "RPT_TITLE", "FILE_ID"],
+      "date_fields": ["RG_DE"],
+      "year_fields": ["YEAR"],
+      "note": "보고서 메타데이터를 수집한다. PDF 본문·계약금액·수행업체 수집과는 구분한다."
+    },
+    "press-releases": {
+      "name": "국회·국회의원 보도자료",
+      "mode": "press_list",
+      "url": "https://lnp.nanet.go.kr/policy/assemblyBodo/list.do",
+      "date_fields": ["published_at"],
+      "note": "지정한 보도일 범위의 목록 메타데이터만 수집한다. 정당·국회기관 발표도 포함하며 발표자의 주장을 사실로 판정하지 않는다."
+    },
+    "election-disclosures": {
+      "name": "후보자 선거공보·공개 전과",
+      "mode": "review",
+      "url": "https://library.nec.go.kr/neweps/3/1/paper.do",
+      "note": "공보 원문과 후보자 동일성을 확인해 입력한다. 신고 범위 내 전과이며 현재까지의 전체 범죄경력을 의미하지 않는다."
+    },
+    "court-cases": {
+      "name": "법원 판결·재판 진행",
+      "mode": "review",
+      "url": "https://sladmin.scourt.go.kr/common/wcd/wcd_desc.jsp",
+      "note": "비실명 판결을 이름으로 추측해 연결하지 않는다. 사건번호·법원·확정 여부와 인물 연결 근거를 대조한다."
+    },
+    "attendance": {
+      "name": "회의 출석",
+      "mode": "review",
+      "url": "https://record.assembly.go.kr/",
+      "note": "회의록의 출석 명단과 대상 회의를 확인해 입력한다. 표결 기록에서 출석을 추론하지 않는다."
+    }
+  }
+}

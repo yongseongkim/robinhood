@@ -125,6 +125,7 @@ export type AssetSource = {
 };
 export type Asset = {
   page: number;
+  disclosureKind?: "regular" | "occasional";
   total: { cur: number; prev: number; change: number; valuation: number };
   cats: Record<string, { prev: number; cur: number }>;
   realestate: {
@@ -142,11 +143,56 @@ export type Asset = {
   refused: string[];
   cryptoCount: number;
   source: AssetSource;
+  latestOccasional?: Asset;
 };
 export type Bill = [string, string, string, string, string | null, string];
+export type LegislatorSns = {
+  youtube?: string;
+  facebook?: string;
+  twitter?: string;
+  blog?: string;
+};
+export type LegislatorProfile = {
+  monaCode?: string | null;
+  name?: string | null;
+  hanjaName?: string | null;
+  party?: string | null;
+  district?: string | null;
+  electionType?: string | null;
+  mainCommittee?: string | null;
+  committees?: string | null;
+  reelection?: string | null;
+  units?: string | null;
+  jobRole?: string | null;
+  homepage?: string | null;
+  sns?: LegislatorSns;
+  isCurrent?: boolean | null;
+  hasPhoto?: boolean;
+  photoUrl?: string | null;
+  asOf?: string | null;
+};
+export type LegislatorRecord = {
+  id: string;
+  category: string;
+  term?: string | null;
+  date?: string | null;
+  title: string;
+  summary?: string | null;
+  status?: string | null;
+  url?: string | null;
+  sourceName: string;
+  identityBasis: string;
+  asOf?: string | null;
+  details: Record<string, unknown>;
+};
+export type LegislatorRecordsResponse = {
+  subjectId: string;
+  category?: string | null;
+  counts: Record<string, number>;
+  total: number;
+  items: LegislatorRecord[];
+};
 export type Activity = {
-  committees?: string;
-  reelection?: string;
   bills: Record<
     string,
     { lead: number; co: number; results: Record<string, number>; list: Bill[] }
@@ -163,6 +209,23 @@ export type Activity = {
   >;
   fetchedAt?: string;
 };
+export type NewsItem = {
+  title: string;
+  link: string;
+  publisher?: string | null;
+  publishedAt?: string | null;
+  summary?: string | null;
+};
+export type NewsResponse = {
+  subjectId: string;
+  status: "ok" | "unavailable" | "unsupported";
+  query: string;
+  source: "naver" | "google_rss" | null;
+  sourceLabel: string;
+  fetchedAt?: string | null;
+  disclaimer: string;
+  items: NewsItem[];
+};
 export type Finding = {
   id: string;
   ruleId: string;
@@ -176,6 +239,8 @@ export type Finding = {
 };
 export type Profile = {
   subject: Subject;
+  legislator?: LegislatorProfile | null;
+  recordCounts?: Record<string, number>;
   scope: Scope;
   summary: Summary;
   monthly: Month[];
