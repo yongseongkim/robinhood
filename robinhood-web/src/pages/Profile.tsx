@@ -1,7 +1,13 @@
 import { useState } from "react";
 import { query, useMeta, useResource } from "../api";
-import { changeFilters, href, Link, useLocation } from "../router";
+import { changeFilters, Link, useLocation } from "../router";
 import { count, percent, shortWon, won } from "../format";
+import {
+  LegislatorHeader,
+  LegislatorNewsPreview,
+  LegislatorNewsTab,
+  LegislatorRecordsTab,
+} from "../components/LegislatorProfile";
 import {
   Bars,
   Empty,
@@ -24,7 +30,12 @@ import {
   Tabs,
   Transactions,
 } from "../components/ui";
-import type { Document, Profile as ProfileData } from "../types";
+import type {
+  Document,
+  LegislatorRecordsResponse,
+  NewsResponse,
+  Profile as ProfileData,
+} from "../types";
 
 function DocumentCard({ id }: { id?: string }) {
   const resource = useResource<Document>(
@@ -72,11 +83,28 @@ export function Profile({ id }: { id: string }) {
   const data = resource.data;
   const tab = params.get("tab") || "overview";
   const [billQuery, setBillQuery] = useState("");
+  const leg = data?.subject.type === "LEGISLATOR";
+  const recordCategory = params.get("recordCategory") || "";
+  const shouldLoadNews = Boolean(leg && (tab === "overview" || tab === "news"));
+  const newsResource = useResource<NewsResponse>(
+    shouldLoadNews
+      ? "subjects/" + encodeURIComponent(id) + "/news?limit=20"
+      : null,
+  );
+  const recordsResource = useResource<LegislatorRecordsResponse>(
+    leg && tab === "records"
+      ? "subjects/" +
+          encodeURIComponent(id) +
+          "/records?" +
+          query({ category: recordCategory, limit: 100 })
+      : null,
+  );
   if (!data) return <ResourceState {...resource} />;
-  const leg = data.subject.type === "LEGISLATOR";
-  const age = (
-    meta.reports.find((r) => r.id === report)?.assembly || ""
-  ).replace(/\D/g, "");
+  const age =
+    (meta.reports.find((r) => r.id === report)?.assembly || "").replace(
+      /\D/g,
+      "",
+    ) || "22";
   const bills = data.activity?.bills[age],
     votes = data.activity?.votes[age];
   const asset = data.assets;
@@ -86,45 +114,59 @@ export function Profile({ id }: { id: string }) {
   const preview = data.transactions.rows[0];
   const showMoney = tab === "money";
   const current = (next: string) => changeFilters({ tab: next, page: "" });
+  const totalRecords = Object.values(data.recordCounts || {}).reduce(
+    (sum, n) => sum + n,
+    0,
+  );
+  const tabItems = [
+    { value: "overview", label: "한눈에" },
+    { value: "money", label: leg ? "정치자금" : "직책 경비" },
+    { value: "assets", label: "신고재산" },
+    { value: "activity", label: "법안·표결" },
+    ...(leg
+      ? [
+          {
+            value: "records",
+            label:
+              totalRecords > 0
+                ? "공개기록 (" + count(totalRecords) + ")"
+                : "공개기록",
+          },
+          { value: "news", label: "뉴스" },
+        ]
+      : []),
+    { value: "sources", label: "출처" },
+  ];
   return (
     <div className="page stack">
-      <PageHeader
-        title={data.subject.name}
-        context={leg ? "의원 프로필" : "직책 프로필"}
-        description={[
-          data.subject.currentSeat?.district ||
-            data.subject.district ||
-            data.subject.org,
-          data.subject.currentSeat?.party || data.subject.party,
-          leg && (data.subject.currentSeat ? "현직" : "회계보고 당시 소속"),
-          data.subject.role,
-          data.subject.term,
-          data.activity?.committees,
-          data.activity?.reelection,
-        ]
-          .filter(Boolean)
-          .join(" · ")}
-      />
-      {leg && data.seatObservations?.length ? (
-        <SourceNote>
-          열린국회정보 명부 · 최근 확인{" "}
-          {data.seatObservations[data.seatObservations.length - 1].asOf}
-          {data.subject.currentSeat && (
-            <> · {data.subject.currentSeat.district}</>
-          )}
-        </SourceNote>
-      ) : null}
-      <Tabs
-        items={[
-          { value: "overview", label: "한눈에" },
-          { value: "money", label: leg ? "정치자금" : "직책 경비" },
-          { value: "assets", label: "신고재산" },
-          { value: "activity", label: "법안·표결" },
-          { value: "sources", label: "출처" },
-        ]}
-        value={tab}
-        onChange={current}
-      />
+      {leg ? (
+        <>
+          <LegislatorHeader data={data} />
+          {data.seatObservations?.length ? (
+            <SourceNote>
+              열린국회정보 명부 · 최근 확인{" "}
+              {data.seatObservations[data.seatObservations.length - 1].asOf}
+              {data.subject.currentSeat && (
+                <> · {data.subject.currentSeat.district}</>
+              )}
+            </SourceNote>
+          ) : null}
+        </>
+      ) : (
+        <PageHeader
+          title={data.subject.name}
+          context="직책 프로필"
+          description={[
+            data.subject.district || data.subject.org,
+            data.subject.party,
+            data.subject.role,
+            data.subject.term,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        />
+      )}
+      <Tabs items={tabItems} value={tab} onChange={current} />
       <div className="filters">
         {leg ? (
           <ReportControls params={params} />
@@ -330,6 +372,20 @@ export function Profile({ id }: { id: string }) {
           </Panel>
         </div>
       )}
+      {tab === "overview" && leg && (
+        <LegislatorNewsPreview
+          news={newsResource}
+          onOpenTab={() => current("news")}
+        />
+      )}
+      {tab === "records" && leg && (
+        <LegislatorRecordsTab
+          records={recordsResource}
+          selectedCategory={recordCategory}
+          onSelectCategory={(cat) => changeFilters({ recordCategory: cat })}
+        />
+      )}
+      {tab === "news" && leg && <LegislatorNewsTab news={newsResource} />}
       {showMoney && (
         <>
           <Section
@@ -395,9 +451,35 @@ export function Profile({ id }: { id: string }) {
         (asset ? (
           <>
             <SourceNote>
+              {asset.disclosureKind === "occasional"
+                ? "수시재산공개 · "
+                : "정기재산공개 · "}
               {asset.source.basis} 기준 · {asset.source.published} 공개 ·
               정기신고 · 가족 신고분 포함
             </SourceNote>
+            {asset.latestOccasional && (
+              <Panel
+                title="이후 수시재산공개"
+                description={
+                  asset.latestOccasional.source.published +
+                  " 공개 · 정기공개와 기준일이 달라 별도 표시합니다"
+                }
+              >
+                <KeyValues
+                  rows={[
+                    ["신고 순재산", won(asset.latestOccasional.total.cur)],
+                    [
+                      "종전 대비 증감",
+                      won(asset.latestOccasional.total.change),
+                    ],
+                    ["출처 공보", asset.latestOccasional.source.title],
+                  ]}
+                />
+                <External url={asset.latestOccasional.source.url}>
+                  수시재산공개 공보 확인 · {asset.latestOccasional.page}쪽
+                </External>
+              </Panel>
+            )}
             <div className="metrics">
               <Stat
                 accent

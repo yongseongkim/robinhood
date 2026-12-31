@@ -310,7 +310,8 @@ class Detector:
             amts = sorted(e["amount"] for e in items)
             crosses = sum(amts) >= 500000 and amts[-1] < 500000
             if amts[0] / amts[-1] < 0.5 and not crosses:
-                continue  # 큰 결제 뒤의 소액 추가 주문은 분할 결제 패턴이 아니다
+                continue  # 소액 추가 주문까지 표시하지 않도록 최소 결제가 최대 결제의 절반 미만이면 제외한다.
+                # 단, 각 결제가 50만 원 미만이고 합계가 50만 원 이상이면 비교 대상에 남긴다.
             times = sorted(e["time"] for e in items if e.get("time"))
             if len(times) == len(items):
                 mins = [int(t[:2]) * 60 + int(t[3:]) for t in times]
@@ -606,7 +607,7 @@ class Detector:
         for sid, rows in self.by_subject.items():
             s = self.subjects.get(sid)
             if not s or s["type"] != "COUNCIL_ROLE" or REGISTRY.get(s.get("org_source"), {}).get("level") != "기초":
-                continue  # 광역의회(서울시의회)는 예산 규모가 달라 구의회와 같은 줄에 세우지 않는다
+                continue  # 예산 규모가 다른 광역의회는 구의회 직책별 월평균 비교에서 제외한다.
             label = next((g for g, rx in self.ROLE_GROUP if rx.search(s.get("role") or "")), None)
             if not label or "예산결산" in (s.get("role") or ""):
                 continue
@@ -906,17 +907,35 @@ class Detector:
             if isinstance(report, dict):
                 report = report.get("files", [])
             ocr_rep = STAGING / f"{src}_ocr_report.json"
-            ocr_done = {f.get("file") for f in json.loads(ocr_rep.read_text()).get("files", []) if f.get("status") == "parsed"} if ocr_rep.exists() else set()
-            problems = [r for r in report if (r.get("status") == "unparsed" and (r.get("filename") or r.get("file")) not in ocr_done)
-                        or r.get("duplicate_of") or r.get("rejected_rows")]
+            ocr_files = json.loads(ocr_rep.read_text()).get("files", []) if ocr_rep.exists() else []
+            ocr_by_doc = {f["doc_id"]: f for f in ocr_files if f.get("doc_id")}
+            ocr_by_name = {(f["file"], f.get("period")): f for f in ocr_files}
+            problems = []
+            for r in report:
+                filename = r.get("filename") or r.get("file")
+                attempt = ocr_by_doc.get(r.get("doc_id")) or ocr_by_name.get((filename, r.get("period")), {})
+                if r.get("doc_id") and attempt.get("doc_id", r["doc_id"]) != r["doc_id"]:
+                    attempt = {}
+                unread = r.get("status") == "unparsed" and attempt.get("status") != "parsed"
+                retry_reason = (attempt.get("lastAttempt") or {}).get("reason")
+                if unread or retry_reason or r.get("duplicate_of") or r.get("rejected_rows"):
+                    issue = (f"기존 OCR 결과 유지 · 재검증 보류({retry_reason})" if retry_reason
+                             else attempt.get("reason") or r.get("reason"))
+                    if not issue:
+                        if r.get("duplicate_of"):
+                            issue = "같은 첨부파일이 다른 게시글에도 있음"
+                        elif r.get("rejected_rows"):
+                            issue = "날짜·금액 오류로 제외된 행 있음"
+                        else:
+                            issue = "첨부파일을 읽지 못함"
+                    problems.append({"period": r.get("period"), "filename": filename, "issue": issue,
+                                     "rejectedRows": n_rejected(r)})
             if not missing and not problems:
                 continue
             self.add(
                 "DISCLOSURE_GAP", f"org-{src}", src, [],
                 observed={"firstMonth": first, "lastMonth": last, "missingMonths": missing,
-                          "problemFiles": [{"period": r.get("period"), "filename": r.get("filename") or r.get("file"),
-                                            "issue": r.get("reason") or ("날짜 오류로 제외된 행 있음" if r.get("rejected_rows") else None),
-                                            "rejectedRows": n_rejected(r)} for r in problems][:50]},
+                          "problemFiles": problems[:50], "problemFileCount": len(problems)},
                 reference={"type": "DISCLOSURE", "description": "게시판 첫 공개 월~최근 월의 월별 공개 여부와 첨부 상태"},
                 explanation=f"{name} 업무추진비 게시판({first}~{last})에서 공개 게시글이 없는 달이 {len(missing)}개, "
                             f"문제가 있는 첨부가 {len(problems)}건 있습니다. 훈령상 공개는 최소 분기 단위의 노력 의무이므로 위반을 뜻하지 않습니다.",

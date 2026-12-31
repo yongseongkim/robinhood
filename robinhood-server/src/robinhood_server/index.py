@@ -16,11 +16,19 @@ import tempfile
 
 from .config import Settings
 from .constituency import seat_key
+from .photos import normalize_photo_url
 
 SCHEMA = """
 CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE subjects(id TEXT PRIMARY KEY, name TEXT, type TEXT, source TEXT, org TEXT,
  role TEXT, term TEXT, party TEXT, district TEXT, details TEXT NOT NULL);
+CREATE TABLE legislator_profiles(subject_id TEXT PRIMARY KEY, mona_code TEXT, name TEXT NOT NULL,
+ hanja_name TEXT, party TEXT, district TEXT, election_type TEXT, main_committee TEXT,
+ committees TEXT, reelection TEXT, units TEXT, job_role TEXT, homepage TEXT,
+ sns TEXT NOT NULL DEFAULT '{}', photo_url TEXT, is_current INTEGER NOT NULL DEFAULT 1, as_of TEXT);
+CREATE TABLE legislator_records(id TEXT PRIMARY KEY, subject_id TEXT NOT NULL, category TEXT NOT NULL,
+ term TEXT, record_date TEXT, title TEXT NOT NULL, summary TEXT, status TEXT, url TEXT,
+ source_name TEXT NOT NULL, identity_basis TEXT NOT NULL, as_of TEXT, details TEXT NOT NULL);
 CREATE TABLE merchants(id TEXT PRIMARY KEY, name TEXT, region TEXT, confidence TEXT,
  aliases TEXT, business_number TEXT, kind TEXT);
 CREATE TABLE documents(id TEXT PRIMARY KEY, source TEXT, data TEXT NOT NULL);
@@ -33,6 +41,84 @@ CREATE TABLE transactions(id TEXT PRIMARY KEY, date TEXT, month TEXT, time TEXT,
  receipt_no TEXT, category_source TEXT, payee_region TEXT);
 CREATE TABLE findings(id TEXT PRIMARY KEY, subject_id TEXT, funding_type TEXT, data TEXT NOT NULL);
 """
+
+
+def _clean_text(value):
+    text = (value or "").strip() if isinstance(value, str) else ""
+    return text or None
+
+
+def _normalize_sns(raw):
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for key in ("youtube", "facebook", "twitter", "blog"):
+        val = _clean_text(raw.get(key))
+        if val and val.lower().startswith(("http://", "https://")):
+            out[key] = val
+    return out
+
+
+def normalize_legislator_profile(entry, fallback_name=None, default_as_of=None):
+    """assembly.json의 신규 도메인 profile 또는 구 원시 member/formerMember 키를 경계에서 한 번 정규화한다."""
+    if not isinstance(entry, dict):
+        return None
+    raw = entry.get("profile") or entry.get("member") or entry.get("formerMember")
+    if not isinstance(raw, dict) or not raw:
+        return None
+    name = _clean_text(raw.get("name") or raw.get("HG_NM") or fallback_name)
+    if not name:
+        return None
+    is_current = raw.get("is_current")
+    if is_current is None:
+        if entry.get("formerMember") and not entry.get("member") and not entry.get("profile"):
+            is_current = False
+        else:
+            is_current = raw.get("IS_CURRENT", True)
+    return {
+        "mona_code": _clean_text(raw.get("mona_code") or raw.get("MONA_CD")),
+        "name": name,
+        "hanja_name": _clean_text(raw.get("hanja_name") or raw.get("HJ_NM")),
+        "party": _clean_text(raw.get("party") or raw.get("POLY_NM")),
+        "district": _clean_text(raw.get("district") or raw.get("ORIG_NM")),
+        "election_type": _clean_text(
+            raw.get("election_type") or raw.get("ELECT_GBN_NM")
+        ),
+        "main_committee": _clean_text(
+            raw.get("main_committee") or raw.get("CMIT_NM")
+        ),
+        "committees": _clean_text(raw.get("committees") or raw.get("CMITS")),
+        "reelection": _clean_text(raw.get("reelection") or raw.get("REELE_GBN_NM")),
+        "units": _clean_text(raw.get("units") or raw.get("UNITS")),
+        "job_role": _clean_text(raw.get("job_role") or raw.get("JOB_RES_NM")),
+        "homepage": _clean_text(raw.get("homepage") or raw.get("HOMEPAGE")),
+        "sns": _normalize_sns(raw.get("sns")),
+        "photo_url": normalize_photo_url(raw.get("photo_url") or raw.get("NAAS_PIC")),
+        "is_current": 1 if is_current else 0,
+        "as_of": _clean_text(raw.get("as_of") or default_as_of),
+    }
+
+
+def merge_subject_assets(regular_asset, occasional_asset):
+    """정기재산공개와 수시재산공개를 기준일 혼동 없이 주체별 자산 객체로 조합한다."""
+    if regular_asset and occasional_asset:
+        return {**regular_asset, "disclosureKind": "regular", "latestOccasional": occasional_asset}
+    if regular_asset:
+        return {**regular_asset, "disclosureKind": regular_asset.get("disclosureKind") or "regular"}
+    if occasional_asset:
+        return {**occasional_asset, "disclosureKind": "occasional"}
+    return None
+
+
+def extract_activity_payload(entry):
+    """무거운 의정활동(법안·표결)만 extras.activity로 분리한다."""
+    if not isinstance(entry, dict):
+        return None
+    bills = entry.get("bills") or {}
+    votes = entry.get("votes") or {}
+    if not bills and not votes:
+        return None
+    return {"bills": bills, "votes": votes, "match": entry.get("match")}
 
 
 @contextmanager
@@ -138,37 +224,70 @@ def _build(config):
     mids = {mid: public_merchant_id(mid) for mid in merchants}
     pair_map = read(source / "reversal_pairs.json", {})
     pairs = {**pair_map, **{v: k for k, v in pair_map.items()}}
-    assets = read(source / "assets.json", {"people": [], "source": {}})
-    asset_map = {v["sid"]: v for v in assets["people"] if v.get("sid")}
+    assets = read(source / "assets.json", {"people": [], "occasional": [], "source": {}})
+    regular_asset_map = {v["sid"]: v for v in assets.get("people") or [] if v.get("sid")}
+    occasional_asset_map = {}
+    for row in assets.get("occasional") or []:
+        sid = row.get("sid")
+        if not sid:
+            continue
+        prev = occasional_asset_map.get(sid)
+        prev_date = ((prev or {}).get("source") or {}).get("published") or ""
+        cur_date = (row.get("source") or {}).get("published") or ""
+        if prev is None or cur_date > prev_date:
+            occasional_asset_map[sid] = row
+    asset_map = {}
+    for sid in set(regular_asset_map) | set(occasional_asset_map):
+        merged = merge_subject_assets(
+            regular_asset_map.get(sid), occasional_asset_map.get(sid)
+        )
+        if merged is not None:
+            asset_map[sid] = merged
     assembly = read(source / "assembly.json", {"subjects": {}, "summary": {}})
+    public_records = read(source / "public_records.json", {"records": [], "summary": {}})
+    assembly_fetched_at = (assembly.get("summary") or {}).get("fetched_at")
     existing = {s["id"]: s for s in subjects}
     roster, member_aliases = [], {}
-    for sid, activity in assembly["subjects"].items():
-        m = activity.get("member") or activity.get("formerMember") or {}
-        if not m.get("MONA_CD"):
+    for sid, activity in (assembly.get("subjects") or {}).items():
+        prof = normalize_legislator_profile(activity, default_as_of=assembly_fetched_at)
+        if not prof or not prof["mona_code"]:
             continue
-        entry = {"id": "mona-" + m["MONA_CD"], "subjectId": sid, "name": m["HG_NM"],
-                 "district": m["ORIG_NM"], "party": m.get("POLY_NM"),
-                 "electionType": m.get("ELECT_GBN_NM"), "seatKey": seat_key(m["ORIG_NM"])}
+        entry = {
+            "id": "mona-" + prof["mona_code"],
+            "subjectId": sid,
+            "name": prof["name"],
+            "district": prof["district"],
+            "party": prof["party"],
+            "electionType": prof["election_type"],
+            "seatKey": seat_key(prof["district"]),
+        }
         member_aliases[entry["id"]] = sid
-        if activity.get("member"):
+        if prof["is_current"]:
             roster.append(entry)
         if sid not in existing:
-            subject = {"id": sid, "type": "LEGISLATOR", "org": "국회", "org_source": "assembly", "name": m["HG_NM"]}
+            subject = {
+                "id": sid,
+                "type": "LEGISLATOR",
+                "org": "국회",
+                "org_source": "assembly",
+                "name": prof["name"],
+            }
             subjects.append(subject)
             existing[sid] = subject
-        if activity.get("member"):
+        if prof["is_current"]:
             existing[sid]["currentSeat"] = entry
         existing[sid]["observations"] = activity.get("observations", [])
     by_name = defaultdict(list)
     for s in subjects:
         if s["type"] == "LEGISLATOR":
             by_name[re.sub(r"\(.*?\)$", "", s["name"]).strip()].append(s)
-    for person in assets["people"]:
+    for person in assets.get("people") or []:
         candidates = by_name[person["name"]]
         if not person.get("sid") and len(candidates) == 1:
             person["sid"] = candidates[0]["id"]
-            asset_map[person["sid"]] = person
+            asset_map[person["sid"]] = merge_subject_assets(
+                person, occasional_asset_map.get(person["sid"])
+            )
     editions = read(source.parent / "raw/assets/events/gazettes.json", {})
     for filing in read(source.parent / "raw/peti/filings.json", []):
         if filing["kind"] != "수시":
@@ -176,17 +295,33 @@ def _build(config):
         candidates = by_name[filing["name"]]
         district = re.search(r"국회의원\(([^)]+)\)", filing["office"])
         if district:
-            candidates = [s for s in candidates if any(seat_key(d) == seat_key(district[1]) for d in
-                [(s.get("currentSeat") or {}).get("district")] + [t.get("district") for t in s.get("terms", {}).values()])]
+            candidates = [
+                s
+                for s in candidates
+                if any(
+                    seat_key(d) == seat_key(district[1])
+                    for d in [(s.get("currentSeat") or {}).get("district")]
+                    + [t.get("district") for t in s.get("terms", {}).values()]
+                )
+            ]
         if len(candidates) != 1:
             continue
-        details = {k:v for k,v in filing.items() if k != "id"}
-        matches = [(doc,t) for doc in editions.values() if doc["date"] == filing["published"]
-                   for t in doc["totals"] if t["name"] == filing["name"]]
+        details = {k: v for k, v in filing.items() if k != "id"}
+        matches = [
+            (doc, t)
+            for doc in editions.values()
+            if doc["date"] == filing["published"]
+            for t in doc["totals"]
+            if t["name"] == filing["name"]
+        ]
         if len(matches) == 1:
             doc, total = matches[0]
-            details.update(amount=total["amount"], url=doc["url"] + "#page=" + str(total["totalPage"]),
-                           title=doc["title"], page=total["totalPage"])
+            details.update(
+                amount=total["amount"],
+                url=doc["url"] + "#page=" + str(total["totalPage"]),
+                title=doc["title"],
+                page=total["totalPage"],
+            )
         candidates[0].setdefault("filings", []).append(details)
     subject_ids = {s["id"] for s in subjects}
     document_ids = {d["doc_id"] for d in documents}
@@ -199,13 +334,49 @@ def _build(config):
     db = sqlite3.connect(target)
     try:
         db.executescript("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;" + SCHEMA)
+        assembly_subjects = assembly.get("subjects") or {}
+        assembly_fetched_at = (assembly.get("summary") or {}).get("fetched_at")
+        inserted_subjects = set()
+
+        def insert_legislator_profile(sid, entry, fallback_name=None):
+            profile = normalize_legislator_profile(
+                entry, fallback_name=fallback_name, default_as_of=assembly_fetched_at
+            )
+            if not profile:
+                return None
+            db.execute(
+                "INSERT INTO legislator_profiles VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    sid,
+                    profile["mona_code"],
+                    profile["name"],
+                    profile["hanja_name"],
+                    profile["party"],
+                    profile["district"],
+                    profile["election_type"],
+                    profile["main_committee"],
+                    profile["committees"],
+                    profile["reelection"],
+                    profile["units"],
+                    profile["job_role"],
+                    profile["homepage"],
+                    packed(profile["sns"]),
+                    profile["photo_url"],
+                    profile["is_current"],
+                    profile["as_of"],
+                ),
+            )
+            return profile
+
         for subject in subjects:
+            sid = subject["id"]
+            inserted_subjects.add(sid)
             terms = subject.get("terms") or {}
             term = terms.get("제22대") or next(iter(reversed(terms.values())), {})
             db.execute(
                 "INSERT INTO subjects VALUES(?,?,?,?,?,?,?,?,?,?)",
                 (
-                    subject["id"],
+                    sid,
                     subject["name"],
                     subject["type"],
                     subject.get(
@@ -220,15 +391,98 @@ def _build(config):
                     packed(subject),
                 ),
             )
-            if subject["id"] in asset_map or subject["id"] in assembly["subjects"]:
+            assembly_entry = assembly_subjects.get(sid)
+            insert_legislator_profile(sid, assembly_entry, fallback_name=subject["name"])
+            activity_payload = extract_activity_payload(assembly_entry)
+            if sid in asset_map or activity_payload is not None:
                 db.execute(
                     "INSERT INTO extras VALUES(?,?,?)",
                     (
-                        subject["id"],
-                        packed(asset_map.get(subject["id"])),
-                        packed(assembly["subjects"].get(subject["id"])),
+                        sid,
+                        packed(asset_map.get(sid)),
+                        packed(activity_payload) if activity_payload is not None else None,
                     ),
                 )
+
+        # 정치자금 보고서에 아직 없는 현직 의원(보궐·승계 등)도 공식 프로필·의정활동 엔티티로 등록한다.
+        for sid, assembly_entry in sorted(assembly_subjects.items()):
+            if sid in inserted_subjects:
+                continue
+            profile = normalize_legislator_profile(
+                assembly_entry, default_as_of=assembly_fetched_at
+            )
+            if not profile:
+                continue
+            synthetic_subject = {
+                "id": sid,
+                "name": profile["name"],
+                "type": "LEGISLATOR",
+                "org": "국회",
+                "org_source": "assembly",
+                "terms": {
+                    "제22대": {
+                        "party": profile["party"],
+                        "district": profile["district"],
+                    }
+                }
+                if profile["is_current"]
+                else {},
+            }
+            db.execute(
+                "INSERT INTO subjects VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (
+                    sid,
+                    profile["name"],
+                    "LEGISLATOR",
+                    "assembly",
+                    "국회",
+                    None,
+                    "제22대" if profile["is_current"] else None,
+                    profile["party"],
+                    profile["district"],
+                    packed(synthetic_subject),
+                ),
+            )
+            subject_ids.add(sid)
+            inserted_subjects.add(sid)
+            insert_legislator_profile(sid, assembly_entry, fallback_name=profile["name"])
+            activity_payload = extract_activity_payload(assembly_entry)
+            if sid in asset_map or activity_payload is not None:
+                db.execute(
+                    "INSERT INTO extras VALUES(?,?,?)",
+                    (
+                        sid,
+                        packed(asset_map.get(sid)),
+                        packed(activity_payload) if activity_payload is not None else None,
+                    ),
+                )
+
+        # 의원 공개기록(겸직·국외활동·연구용역·보도자료·원문 확인 기록) 적재
+        seen_record_ids = set()
+        for rec in public_records.get("records") or []:
+            rec_id = rec.get("id")
+            sid = rec.get("subject_id")
+            if not rec_id or rec_id in seen_record_ids or sid not in subject_ids:
+                continue
+            seen_record_ids.add(rec_id)
+            db.execute(
+                "INSERT INTO legislator_records VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    rec_id,
+                    sid,
+                    rec["category"],
+                    rec.get("term"),
+                    rec.get("record_date"),
+                    rec["title"],
+                    rec.get("summary"),
+                    rec.get("status"),
+                    rec.get("url"),
+                    rec["source_name"],
+                    rec["identity_basis"],
+                    rec.get("as_of"),
+                    packed(rec.get("details") or {}),
+                ),
+            )
         for mid, merchant in sorted(merchants.items()):
             variants = merchant.get("aliases") or []
             db.execute(
@@ -332,6 +586,8 @@ def _build(config):
         if not total:
             raise ValueError("지출이 없는 인덱스는 발행하지 않습니다.")
         db.executescript("""
+        CREATE INDEX legislator_profiles_mona_code ON legislator_profiles(mona_code);
+        CREATE INDEX legislator_records_subject_cat ON legislator_records(subject_id,category,record_date DESC);
         CREATE INDEX tx_report ON transactions(doc_id,date,subject_id);
         CREATE INDEX tx_council ON transactions(source,funding_type,date);
         CREATE INDEX tx_subject ON transactions(subject_id,funding_type,date);
@@ -369,6 +625,7 @@ def _build(config):
             "sourceChecks": checks,
             "asset_source": assets.get("source"),
             "assembly_summary": assembly.get("summary"),
+            "public_records_summary": public_records.get("summary"),
             "asset_people": assets["people"],
             "reviews": read(config.root / "data/reviews.json", {}),
         }

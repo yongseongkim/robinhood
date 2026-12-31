@@ -1,22 +1,25 @@
-"""스캔·이미지 PDF를 OCR로 읽어 표를 다시 짠다 → data/staging/<slug>_ocr.jsonl
+"""의회별 파싱 보고서에서 OCR이 필요한 스캔 PDF를 찾아 표를 복원하고 data/staging/<slug>_ocr.jsonl에 저장한다.
 
-대상: 각 의회 파싱 보고서에서 'OCR 필요'로 남은 파일.
-방법
-  1) 페이지 전체 OCR(ocr.py) → 머리글 행에서 열 위치(앵커)를 잡는다. 머리글이 한 상자로 붙어 읽혀도 글자 위치로 나눈다.
-  2) 글자 상자를 세로 위치로 묶어 행을 만들고, 날짜·시간·금액·결제수단은 모양으로, 나머지는 가장 가까운 열로 배정한다.
-  3) 한 자리 숫자(대상 인원)는 전체 OCR에서 잘 빠지므로, 그 열만 잘라 2배로 키워 다시 OCR한다.
-  4) 표의 '합계' 행이 있으면 읽은 금액 합계와 비교해 파일별 일치 여부를 보고서에 남긴다.
-OCR로 읽은 행은 parse_confidence를 MEDIUM/LOW로만 두고, 사이트에 'OCR' 표시가 붙는다.
+1) 페이지 전체를 OCR로 읽고 머리글에서 각 열의 가로 위치를 찾는다.
+   머리글 여러 개가 한 상자에 들어오면 글자 위치로 나눈다.
+2) 글자 상자를 세로 위치로 묶어 행을 만든다.
+   날짜·시간·금액·결제수단은 값의 형식으로 열을 찾고, 나머지는 가장 가까운 열에 배정한다.
+3) 한 자리 인원은 페이지 전체를 읽을 때 빠지기 쉬워 인원 열을 두 배로 확대해 다시 읽는다.
+   그래도 비어 있는 금액 행의 인원 칸은 세 배로 확대해 확인한다.
+4) 인쇄된 합계가 있으면 추출한 금액 합계와 원 단위로 대조하고 파일별 결과를 기록한다.
+OCR 행은 MEDIUM 또는 LOW로 표시한다. 인쇄 합계와 일치해야 행의 MEDIUM 판정을 유지한다.
 """
 import json
 import re
 import sys
+from collections import defaultdict
 from datetime import date
 
 import pypdfium2 as pdfium
 
-from common import RAW, ROOT, STAGING, clean_text, write_jsonl
-from ocr import ocr_image, ocr_pdf
+from common import RAW, ROOT, STAGING, clean_text, period_range, read_jsonl
+from source_status import atomic_bytes
+from ocr import ENGINE, TESSERACT, OcrUnavailable, check_engine, ocr_image, ocr_pdf
 
 OCR_REASON = re.compile(r"OCR|스캔|이미지|외곽선|도형|글자 데이터 없음")
 
@@ -42,6 +45,7 @@ ROLE_PATTERN = re.compile(r"(제\d)?부?의장|[가-힣]*위원장|[가-힣]*위
 DATE_FULL = re.compile(r"(20\d{2})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})")
 DATE_SHORT = re.compile(r"(?<!\d)(1[89]|2\d)\s*[-./]\s*(\d{1,2})\s*[-./]\s*(\d{1,2})(?!\d)")  # 2자리 연도는 2018~2029만
 DATE_MD = re.compile(r"(?<!\d)(\d{1,2})\s*[-./월]\s*(\d{1,2})(?!\d)")
+PRINTED_TOTAL = re.compile(r"합계|총계|총사용금액|^계$")
 TIME = re.compile(r"^(\d{1,2})\s*[:;]\s*(\d{2})(\s*[:;]\s*\d{2})?$")  # '.'은 날짜(24.10.02)와 헷갈려 받지 않는다
 AMOUNT = re.compile(r"^-?\d{1,3}([,.]\d{3})+(원)?$|^-?\d{4,9}(원)?$")  # OCR이 쉼표를 마침표로 읽기도 한다
 PAYMENT = re.compile(r"^(신용카드|체크카드|법인카드|카드|현금|계좌이체|계좌|제로페이|지역화폐|이체)$")
@@ -49,8 +53,8 @@ SIDO = re.compile(r"^(서울|경기|인천|부산|대구|광주|대전|울산|�
 
 
 def header_anchors(boxes):
-    """머리글 후보 행(키워드가 가장 많이 겹치는 가로 띠)에서 열 이름 → x 중심.
-    '대상인원 집행금액 결제방법'처럼 붙어 읽히거나 '집 행목적'처럼 띄어 읽힌 머리글도 공백을 지우고 찾는다."""
+    """머리글 이름이 가장 많이 일치하는 행에서 각 열의 가로 중심과 머리글 아래쪽 위치를 찾는다.
+    '대상인원 집행금액 결제방법'처럼 한 상자에 붙거나 '집 행목적'처럼 글자가 떨어진 경우도 공백을 지우고 찾는다."""
     keys = sorted(((k, col) for col, ks in HEADER.items() for k in ks), key=lambda kc: -len(kc[0]))
     best, best_y = {}, None
     for b in boxes:
@@ -83,7 +87,7 @@ def header_anchors(boxes):
                     if col in anchors or len(k) != len(tok) or len(k) < 2 or (len(k) == 2 and o["text"].strip() != tok):
                         continue
                     if any(kk == tok for kk, _ in keys):
-                        break  # 이미 정확히 일치하는 머리글('장소')은 다른 열('주소')로 다시 잡지 않는다
+                        break  # ‘장소’로 이미 정확히 읽은 글자는 한 글자 차이인 ‘주소’ 열에 다시 배정하지 않는다.
                     if sum(a != c for a, c in zip(k, tok)) == 1:
                         pos = o["text"].find(tok)
                         anchors[col] = o["x"] + o["w"] * (pos + len(tok) / 2) / max(len(o["text"]), 1)
@@ -196,7 +200,7 @@ def parse_date(text, period_year, period_month=None):
 
 
 def attendee_pass(img, anchors, top, rows_y, bottom):
-    """대상 인원 열만 잘라 키워서 다시 OCR → {행 y중심: 인원}."""
+    """인원 열만 확대해 다시 읽고 각 숫자를 세로 중심이 가장 가까운 행에 연결한다."""
     if "attendees" not in anchors:
         return {}
     xs = sorted(anchors.values())
@@ -234,17 +238,20 @@ def parse_pdf(path, period, known_roles=frozenset(), stats=None):
         if a:
             anchors, header_y = a, hy
         elif not anchors:
+            stats["unrecognized_pages"] = stats.get("unrecognized_pages", 0) + 1
             continue
         else:
             header_y = 0.0
         page_totals = []
+        total_labels = set()
         for b in boxes:
-            if re.search(r"합\s*계|총\s*계|총\s*사용\s*금액|사용\s*금액\s*합계|^계$", b["text"].strip()):
+            if PRINTED_TOTAL.search(re.sub(r"\s+", "", b["text"])):
                 yc0 = b["y"] + b["h"] / 2
                 same = [to_amount(p["text"]) for o in boxes if abs(o["y"] + o["h"] / 2 - yc0) < max(o["h"], b["h"]) and o["x"] > b["x"]
                         for p in split_box(o) if to_amount(p["text"]) is not None and AMOUNT.match(p["text"].replace(" ", ""))]
                 if same:
                     page_totals.append(max(same))
+                    total_labels.add(b["text"])
         if page_totals:
             printed_total = (printed_total or 0) + max(page_totals)
         body = [q for b in boxes if b["y"] > header_y - 0.002 for p in split_box(b) for q in split_across_columns(p, anchors)]
@@ -255,10 +262,14 @@ def parse_pdf(path, period, known_roles=frozenset(), stats=None):
         img = None
         parsed_rows = []
         for r in rows:
+            if any(b["text"] in total_labels for b in r):
+                continue
             cells = {k: [] for k in HEADER}
             confs = []
             for b in sorted(r, key=lambda b: b["x"]):
                 t = clean_text(b["text"]) or ""
+                if re.fullmatch(r"[₩￦\\]-?[\d,.]+", t):
+                    t = t[1:]
                 xc = b["x"] + b["w"] / 2
                 confs.append(b["conf"])
                 if DATE_FULL.search(t.replace(" ", "")) or ((DATE_SHORT.search(t) or DATE_MD.search(t)) and nearest(anchors, xc, ["date", "time", "amount", "merchant_name"]) == "date"):
@@ -315,24 +326,31 @@ def parse_pdf(path, period, known_roles=frozenset(), stats=None):
                         break
         prev = None
         for yc, cells, conf in parsed_rows:
-            d, full = parse_date(" ".join(cells["date"]), period_year, period_month)
+            date_text = " ".join(cells["date"])
+            # 주소의 번지가 날짜 칸에 붙어도 독립된 연월일을 우선한다.
+            explicit_dates = [t for t in cells["date"] if DATE_FULL.fullmatch(t) or DATE_SHORT.fullmatch(t)]
+            if len(explicit_dates) == 1:
+                date_text = explicit_dates[0]
+            d, full = parse_date(date_text, period_year, period_month)
             amt = next((to_amount(x) for x in reversed(cells["amount"]) if to_amount(x) is not None), None)
             inherited = False
             if d is None and amt is not None and prev is not None and (cells["time"] or cells["merchant_name"]):
-                if not cells["date"]:  # 날짜 칸이 비어 있음 = 같은 날짜를 병합 셀로 한 번만 적은 표
+                if not cells["date"]:  # 같은 날짜를 병합해 한 번만 적는 표에서는 날짜 칸이 빈 거래가 직전 거래의 날짜를 이어받는다.
                     d, full, inherited = prev["date"], False, True
                     stats["inherited_date_rows"] += 1
-                else:
-                    stats["unreadable_date_rows"] += 1
+            if d is None and amt is not None:
+                stats["unreadable_date_rows"] += 1
+            if d and amt is None:
+                stats["missing_amount_rows"] = stats.get("missing_amount_rows", 0) + 1
             if d is None or amt is None:
-                # 날짜·금액이 없는 줄은 앞 행 칸이 줄바꿈된 것으로 본다
+                # 금액 칸이 비었을 때만 상호·주소·목적 문구를 직전 거래의 이어지는 줄로 본다.
                 if prev is not None and not cells["amount"]:
                     for k in ("merchant_name", "merchant_address", "purpose"):
                         if cells[k]:
                             prev[k] = ((prev.get(k) or "") + " " + " ".join(cells[k])).strip()
                 continue
             tm = next((TIME.match(x.replace(" ", "")) for x in cells["time"] if TIME.match(x.replace(" ", ""))), None)
-            # 페이지 전체 OCR에서 읽은 값이 우선, 없을 때만 열을 잘라 다시 읽은 값(0명은 테두리·옆 칸 숫자 오독이라 버림)
+            # 인원은 전체 페이지에서 읽은 양수를 우선하고, 없으면 확대해 읽은 값을 쓴다. 0은 테두리나 옆 칸을 잘못 읽었을 수 있어 버린다.
             nums = [int(re.sub(r"\D", "", x)) for x in cells["attendees"] if re.sub(r"\D", "", x)]
             att = next((n for n in nums if n > 0), None) or (extra.get(yc) or None)
             row = {
@@ -352,8 +370,9 @@ def parse_pdf(path, period, known_roles=frozenset(), stats=None):
 
 
 def sanitize_role(text, known_roles=frozenset()):
-    """OCR 칸에서 직책만 고른다. 이 의회의 텍스트 자료에 실제로 나오는 직책명과 같을 때만 쓰고,
-    아니면(예: '김OO위원장'처럼 성명이 붙은 경우) 버린다 — 성명을 직책으로 저장하지 않기 위해서다."""
+    """성명이 직책으로 저장되지 않도록 해당 의회 자료에서 확인한 직책을 먼저 찾는다.
+    의장·부의장 등 기본 직책은 명부에 없어도 인정한다.
+    비교할 직책 목록이 비었을 때는 ROLE_PATTERN에 전체가 일치하는 값만 쓴다."""
     compact = re.sub(r"\s+", "", text or "")
     if not compact:
         return None
@@ -392,7 +411,29 @@ def budget_from_title(title):
     return None
 
 
+def tesseract_review_reason(parsed, printed, period, stats):
+    if not parsed:
+        return "OCR 결과에서 표를 찾지 못함"
+    if stats.get("unrecognized_pages"):
+        return "표를 읽지 못한 페이지가 있음"
+    if printed is None:
+        return "원문 인쇄 합계를 확인할 수 없음"
+    if printed != sum(r["amount"] for r in parsed):
+        return "인쇄 합계와 추출한 행의 금액 합계가 다름"
+    if stats.get("unreadable_date_rows") or stats.get("missing_amount_rows"):
+        return "날짜 또는 금액을 읽지 못한 행이 있음"
+    start, end = period_range(period)
+    if start and any(not start <= r["date"] <= end for r in parsed):
+        return "공개 기간을 벗어난 거래일이 있음"
+    return None
+
+
 def main():
+    try:
+        check_engine()
+    except OcrUnavailable as exc:
+        print(f"OCR 건너뜀: {exc} 기존 추출 결과를 유지합니다.", file=sys.stderr)
+        return
     only = set(sys.argv[1:])
     for rp in sorted(STAGING.glob("*_parse_report.json")):
         slug = rp.name.replace("_parse_report.json", "")
@@ -400,12 +441,29 @@ def main():
             continue
         rep = json.loads(rp.read_text())
         files = rep if isinstance(rep, list) else rep.get("files", [])
-        # 수집 범위(2022-07, 제9대) 밖의 과거 스캔본은 OCR 대상에서 뺀다
+        # 파싱 보고서에 공개 기간이 2022년 이전으로 적힌 스캔본은 제외한다. 기간을 알 수 없는 파일은 후보에 남긴다.
         todo = [f for f in files if f.get("status") == "unparsed" and OCR_REASON.search(f.get("reason") or "")
                 and (f.get("period") or "9999") >= "2022"]
-        if not todo:
+        stage = STAGING / f"{slug}_ocr.jsonl"
+        report_path = STAGING / f"{slug}_ocr_report.json"
+        if not todo and not (stage.exists() or report_path.exists()):
             continue
+        previous_rows = defaultdict(list)
+        if stage.exists():
+            for record in read_jsonl(stage):
+                previous_rows[record["doc_id"]].append(record)
+        previous_report = json.loads(report_path.read_text()) if report_path.exists() else {}
+        published = [item for item in previous_report.get("files", []) if item.get("status") == "parsed"]
+        published_by_doc = {item["doc_id"]: item for item in published if item.get("doc_id")}
+        legacy_by_name = {(item["file"], item.get("period")): item for item in published if not item.get("doc_id")}
         manifest = json.loads((RAW / slug / "manifest.json").read_text())
+        attachments = defaultdict(list)
+        for post in manifest:
+            for att in post["attachments"]:
+                if att.get("sha256"):
+                    pair = (post, att)
+                    attachments[("doc_id", f"{slug}:{att['sha256'][:12]}")].append(pair)
+                    attachments[("file", att["filename"])].append(pair)
         known = set()
         main_staging = STAGING / f"{slug}.jsonl"
         if main_staging.exists():
@@ -419,43 +477,66 @@ def main():
         rows, report = [], []
         for f in todo:
             fname = f.get("file") or f.get("filename")
-            post = next((p for p in manifest if p["post_title"] == f.get("post_title") and any(a["filename"] == fname for a in p["attachments"])),
-                        None) or next((p for p in manifest if any(a["filename"] == fname for a in p["attachments"])), None)
-            if not post:
-                report.append({"file": fname, "status": "unparsed", "reason": "원본 목록에서 파일을 찾지 못함"})
+            doc_id = f.get("doc_id") or (f"{slug}:{f['sha256'][:12]}" if f.get("sha256") else None)
+            key = ("doc_id", doc_id) if doc_id else ("file", fname)
+            matches = [(p, a) for p, a in attachments[key]
+                       if (not f.get("post_title") or p["post_title"] == f["post_title"])
+                       and (not f.get("post_url") or p["post_url"] == f["post_url"])]
+            if not matches or len({a["sha256"] for _, a in matches}) > 1:
+                report.append({"file": fname, "period": f.get("period"), "status": "unparsed",
+                               "reason": "원본 목록에서 첨부파일을 특정할 수 없음"})
                 continue
-            att = next(a for a in post["attachments"] if a["filename"] == fname)
+            post, att = matches[0]
             path = ROOT / att["local_path"]
             if path.suffix.lower() != ".pdf":
                 report.append({"file": fname, "status": "unparsed", "reason": "PDF가 아님"})
                 continue
             period = f.get("period") or post.get("period")
+            doc_id = f"{slug}:{att['sha256'][:12]}"
             stats = {}
+            parsed, printed, reason = [], None, None
             try:
                 parsed, printed = parse_pdf(path, period, known, stats)
-            except Exception as e:  # 손상 파일 등
-                report.append({"file": fname, "period": period, "status": "unparsed", "reason": f"OCR 오류: {e}"})
-                continue
+                if ENGINE == TESSERACT:
+                    reason = tesseract_review_reason(parsed, printed, period, stats)
+                elif not parsed:
+                    reason = "OCR 결과에서 표를 찾지 못함"
+            except Exception as e:
+                reason = f"OCR 오류: {e}"
             total = sum(r["amount"] for r in parsed)
             check = None if printed is None else ("일치" if printed == total else f"불일치(인쇄 {printed:,} / 읽음 {total:,})")
+            if reason:
+                old = published_by_doc.get(doc_id) or legacy_by_name.get((fname, period), {})
+                prior = previous_rows.get(doc_id, [])
+                if (prior and len(prior) == old.get("rows")
+                        and sum(r["amount"] for r in prior) == old.get("amount_sum")
+                        and all(r.get("period") == period for r in prior) and old.get("period") == period):
+                    rows.extend(prior)
+                    report.append({**old, "doc_id": doc_id, "engine": old.get("engine") or previous_report.get("engine"),
+                                   "lastAttempt": {"engine": ENGINE, "reason": reason}})
+                else:
+                    report.append({"file": fname, "doc_id": doc_id, "period": period, "status": "unparsed", "reason": reason,
+                                   "candidate_rows": len(parsed), "amount_sum": total, "printed_total": printed,
+                                   "total_check": check, **stats})
+                continue
             role_t, budget_t = role_from_title(f"{post['post_title']} {fname}"), budget_from_title(f"{post['post_title']} {fname}")
             for i, r in enumerate(parsed):
                 rows.append({
-                    "source_id": slug, "council": council, "doc_id": f"{slug}:{att['sha256'][:12]}", "doc_title": fname,
+                    "source_id": slug, "council": council, "doc_id": doc_id, "doc_title": fname,
                     "doc_url": att["url"], "post_url": post["post_url"], "period": period, "row_no": i + 1,
                     "budget_item": r["budget_item"] or budget_t, "budget_item_inferred": not r["budget_item"],
                     "department": r["department"], "user_role": r["user_role"] or role_t, "date": r["date"], "time": r["time"],
                     "amount": r["amount"], "merchant_name": r["merchant_name"], "merchant_address": r["merchant_address"],
                     "purpose": r["purpose"], "attendees": r["attendees"], "payment_method": r["payment_method"],
                     "parse_confidence": "MEDIUM" if (r["parse_confidence"] == "MEDIUM" and check == "일치") else "LOW",
-                    "ocr": True, "ocr_min_conf": r["ocr_min_conf"],
+                    "ocr": True, "ocr_engine": ENGINE, "ocr_min_conf": r["ocr_min_conf"],
                 })
-            report.append({"file": fname, "period": period, "status": "parsed" if parsed else "unparsed", "rows": len(parsed), **stats,
+            report.append({"file": fname, "doc_id": doc_id, "period": period, "status": "parsed", "engine": ENGINE, "rows": len(parsed), **stats,
                            "amount_sum": total, "printed_total": printed, "total_check": check,
-                           "reason": None if parsed else "OCR 결과에서 표를 찾지 못함"})
+                           "reason": None})
             print(f"{slug} {fname[:50]}: {len(parsed)} rows, {check}", file=sys.stderr)
-        write_jsonl(STAGING / f"{slug}_ocr.jsonl", rows)
-        (STAGING / f"{slug}_ocr_report.json").write_text(json.dumps({"engine": "apple-vision", "files": report}, ensure_ascii=False, indent=1))
+        atomic_bytes(stage, "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows).encode())
+        atomic_bytes(report_path, json.dumps({"engine": ENGINE, "files": report}, ensure_ascii=False, indent=1).encode())
 
 
 if __name__ == "__main__":

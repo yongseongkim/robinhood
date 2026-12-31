@@ -1,10 +1,12 @@
 import json
 from statistics import median
+from urllib.parse import quote
 
+from .catalog import report_info
 from .db import array_values, escaped_like, is_postgres, payload, records
 from .index import public_merchant_id
+from .photos import normalize_photo_url
 from .scopes import month_series, report_period
-from .catalog import report_info
 
 
 class NotFound(LookupError):
@@ -225,8 +227,93 @@ class Repository:
             "rows": rows[(page - 1) * page_size : page * page_size],
         }
 
+    def legislator_profile(self, sid):
+        sid = self.resolve_member(sid)
+        row = self.db.execute(
+            "SELECT * FROM legislator_profiles WHERE subject_id=?", (sid,)
+        ).fetchone()
+        if not row:
+            return None
+        photo_source = normalize_photo_url(row["photo_url"])
+        photo_url = (
+            f"/api/v1/subjects/{quote(sid, safe='')}/photo" if photo_source else None
+        )
+        sns = json.loads(row["sns"]) if row["sns"] else {}
+        return {
+            "monaCode": row["mona_code"],
+            "name": row["name"],
+            "hanjaName": row["hanja_name"],
+            "party": row["party"],
+            "district": row["district"],
+            "electionType": row["election_type"],
+            "mainCommittee": row["main_committee"],
+            "committees": row["committees"],
+            "reelection": row["reelection"],
+            "units": row["units"],
+            "jobRole": row["job_role"],
+            "homepage": row["homepage"],
+            "sns": sns,
+            "isCurrent": bool(row["is_current"]),
+            "hasPhoto": bool(photo_source),
+            "photoUrl": photo_url,
+            "asOf": row["as_of"],
+        }
+
+    def legislator_record_counts(self, sid):
+        sid = self.resolve_member(sid)
+        rows = self.db.execute(
+            "SELECT category, COUNT(*) count FROM legislator_records WHERE subject_id=? GROUP BY category",
+            (sid,),
+        )
+        return {row["category"]: row["count"] for row in rows}
+
+    def legislator_records(self, sid, category="", limit=50):
+        sid = self.resolve_member(sid)
+        self.subject(sid)
+        counts = self.legislator_record_counts(sid)
+        sql_query = "SELECT * FROM legislator_records WHERE subject_id=?"
+        args = [sid]
+        if category:
+            sql_query += " AND category=?"
+            args.append(category)
+        sql_query += " ORDER BY COALESCE(record_date, '') DESC, id DESC LIMIT ?"
+        args.append(limit)
+        rows = records(self.db, sql_query, args)
+        return {
+            "subjectId": sid,
+            "category": category or None,
+            "counts": counts,
+            "total": sum(counts.values()),
+            "items": [
+                {
+                    "id": row["id"],
+                    "category": row["category"],
+                    "term": row["term"],
+                    "date": row["record_date"],
+                    "title": row["title"],
+                    "summary": row["summary"],
+                    "status": row["status"],
+                    "url": row["url"],
+                    "sourceName": row["source_name"],
+                    "identityBasis": row["identity_basis"],
+                    "asOf": row["as_of"],
+                    "details": json.loads(row["details"]) if row["details"] else {},
+                }
+                for row in rows
+            ],
+        }
+
     def profile(self, sid, scope, page=1):
+        sid = self.resolve_member(sid)
         subject = self.subject(sid, scope.get("reportId"))
+        legislator = (
+            self.legislator_profile(sid) if subject["type"] == "LEGISLATOR" else None
+        )
+        record_counts = (
+            self.legislator_record_counts(sid)
+            if subject["type"] == "LEGISLATOR"
+            else {}
+        )
         row = self.db.execute(
             "SELECT details FROM subjects WHERE id=?", (sid,)
         ).fetchone()
@@ -239,30 +326,33 @@ class Repository:
             json.loads(extras["activity"]) if extras and extras["activity"] else None
         )
         if asset:
-            asset = {
-                k: v
-                for k, v in asset.items()
-                if k not in ("name", "sid", "position", "party", "district")
-            }
-            asset.setdefault("source", payload(self.db, "asset_source"))
-        if activity:
-            m = activity.get("member") or {}
+            drop_keys = ("name", "sid", "position", "party", "district")
+            asset = {k: v for k, v in asset.items() if k not in drop_keys}
+            asset.setdefault("disclosureKind", "regular")
+            if not asset.get("source"):
+                asset["source"] = payload(self.db, "asset_source")
+            if isinstance(asset.get("latestOccasional"), dict):
+                asset["latestOccasional"] = {
+                    k: v
+                    for k, v in asset["latestOccasional"].items()
+                    if k not in drop_keys
+                }
+        assembly_summary = payload(self.db, "assembly_summary", {}) or {}
+        if activity or legislator:
             activity = {
-                "committees": m.get("CMITS"),
-                "billDates": (payload(self.db, "assembly_summary", {}) or {}).get("billDates", {}),
-                "voteDates": (payload(self.db, "assembly_summary", {}) or {}).get("voteDates", {}),
+                "billDates": assembly_summary.get("billDates", {}),
+                "voteDates": assembly_summary.get("voteDates", {}),
                 "checks": payload(self.db, "sourceChecks", {}),
-                "reelection": m.get("REELE_GBN_NM"),
-                "bills": activity.get("bills") or {},
-                "votes": activity.get("votes") or {},
-                "fetchedAt": (payload(self.db, "assembly_summary", {}) or {}).get(
-                    "fetched_at"
-                ),
+                "bills": (activity or {}).get("bills") or {},
+                "votes": (activity or {}).get("votes") or {},
+                "fetchedAt": assembly_summary.get("fetched_at"),
             }
         income_year = scope["start"][:4]
         income = raw.get("income", {}).get(income_year, {})
         return {
             "subject": subject,
+            "legislator": legislator,
+            "recordCounts": record_counts,
             "scope": scope,
             **self.aggregates(scope, "t.subject_id=?", [sid]),
             "income": [
@@ -280,6 +370,29 @@ class Repository:
             "findings": self.findings(
                 subject_id=sid, funding=scope["fundingType"], limit=10
             ),
+        }
+
+    def member_photo_source(self, sid):
+        sid = self.resolve_member(sid)
+        self.subject(sid)
+        row = self.db.execute(
+            "SELECT photo_url FROM legislator_profiles WHERE subject_id=?", (sid,)
+        ).fetchone()
+        return normalize_photo_url(row["photo_url"]) if row else None
+
+    def member_news_context(self, sid):
+        sid = self.resolve_member(sid)
+        subject = self.subject(sid)
+        if subject["type"] != "LEGISLATOR":
+            return None
+        row = self.db.execute(
+            "SELECT name, is_current FROM legislator_profiles WHERE subject_id=?",
+            (sid,),
+        ).fetchone()
+        return {
+            "sid": sid,
+            "name": row["name"] if row else subject["name"],
+            "isCurrent": bool(row["is_current"]) if row else None,
         }
 
     def transaction(self, tid):
@@ -421,7 +534,7 @@ class Repository:
         ).fetchone()
         return json.loads(row[0]) if row else None
 
-    def finding_filter(self, subject_id="", funding="", q="", evidence_id=""):
+    def finding_filter(self, subject_id="", funding="", q="", evidence_id="", rule_id=""):
         conditions, args = ["1=1"], []
         if subject_id:
             conditions.append("subject_id=?")
@@ -432,6 +545,9 @@ class Repository:
         if q:
             conditions.append("CAST(data AS TEXT) LIKE ? ESCAPE '\\'")
             args.append(escaped_like(q))
+        if rule_id:
+            conditions.append("data->>'ruleId'=?")
+            args.append(rule_id)
         if evidence_id:
             conditions.append(
                 f"EXISTS (SELECT 1 FROM {array_values(self.db, 'findings.data', 'evidenceIds')} WHERE value=?)"
@@ -439,14 +555,14 @@ class Repository:
             args.append(evidence_id)
         return " AND ".join(conditions), args
 
-    def findings_page(self, subject_id="", funding="", q="", page=1, page_size=30):
-        where, args = self.finding_filter(subject_id, funding, q)
+    def findings_page(self, subject_id="", funding="", q="", page=1, page_size=30, *, rule_id=""):
+        where, args = self.finding_filter(subject_id, funding, q, rule_id=rule_id)
         total = self.db.execute(
             "SELECT COUNT(*) FROM findings WHERE " + where, args
         ).fetchone()[0]
         return {
             "rows": self.findings(
-                subject_id, funding, q, page_size, (page - 1) * page_size
+                subject_id, funding, q, page_size, (page - 1) * page_size, rule_id=rule_id
             ),
             "total": total,
             "page": page,
@@ -455,9 +571,9 @@ class Repository:
         }
 
     def findings(
-        self, subject_id="", funding="", q="", limit=30, offset=0, evidence_id=""
+        self, subject_id="", funding="", q="", limit=30, offset=0, evidence_id="", rule_id=""
     ):
-        where, args = self.finding_filter(subject_id, funding, q, evidence_id)
+        where, args = self.finding_filter(subject_id, funding, q, evidence_id, rule_id)
         rows = records(
             self.db,
             "SELECT data FROM findings WHERE "
