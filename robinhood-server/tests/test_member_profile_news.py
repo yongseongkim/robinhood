@@ -639,3 +639,13 @@ def test_sns_occasional_assets_and_public_records_pipeline_to_api(config, tmp_pa
         assert newcomer["assets"]["source"]["published"] == "2026-08-28"
         rankings = client.get("/api/v1/member-rankings").json()
         assert [row["id"] for row in rankings["assets"]["rows"]] == ["na-279"]
+
+
+def test_migration_versions_are_unique_across_regular_and_post_deploy():
+    from pathlib import Path
+    import robinhood_server.postgres as pg
+
+    root = Path(pg.__file__).with_name("migrations")
+    paths = list(root.glob("*.sql")) + list((root / "post_deploy").glob("*.sql"))
+    versions = [int(p.name.split("_", 1)[0]) for p in paths]
+    assert len(versions) == len(set(versions)), f"Duplicate migration versions: {sorted(p.name for p in paths)}"
