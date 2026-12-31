@@ -1,6 +1,6 @@
-"""열린국회정보에서 현직 국회의원 명부와 제21·22대 발의 법률안을 수집해 data/raw/assembly/에 보관한다.
+"""열린국회정보에서 현직 국회의원 명부·통합 프로필·공식 SNS와 제21·22대 발의 법률안을 수집해 data/raw/assembly/에 보관한다.
 
-명부는 nwvrqwxyaytdsfvhu, 발의 법률안은 nzmimeepazxkubdpn 서비스를 사용한다.
+명부는 nwvrqwxyaytdsfvhu, 통합 프로필·사진 URL은 ALLNAMEMBER, 공식 SNS는 negnlnyvatsjwocar, 발의 법률안은 nzmimeepazxkubdpn 서비스를 사용한다.
 인증키는 credentials.get으로 읽고 파일·로그·manifest에 기록하지 않는다.
 명부에서 생년월일·전화번호·이메일·보좌진·약력·사무실 주소는 저장하지 않는다.
 """
@@ -21,6 +21,9 @@ KST = timezone(timedelta(hours=9))
 OUT = RAW / "assembly"
 MEMBER_FIELDS = ("MONA_CD", "HG_NM", "HJ_NM", "POLY_NM", "ORIG_NM", "ELECT_GBN_NM", "CMIT_NM", "CMITS", "REELE_GBN_NM",
                  "UNITS", "JOB_RES_NM", "HOMEPAGE")
+ALL_MEMBER_FIELDS = ("NAAS_CD", "NAAS_NM", "NAAS_CH_NM", "PLPT_NM", "ELECD_NM", "ELECD_DIV_NM", "BLNG_CMIT_NM",
+                     "RLCT_DIV_NM", "GTELT_ERACO", "NAAS_HP_URL", "NAAS_PIC")
+SNS_FIELDS = ("MONA_CD", "HG_NM", "T_URL", "F_URL", "Y_URL", "B_URL")
 BILL_FIELDS = ("BILL_ID", "BILL_NO", "BILL_NAME", "AGE", "COMMITTEE", "PROPOSE_DT", "PROC_DT", "PROC_RESULT", "PROPOSER",
                "RST_PROPOSER", "RST_MONA_CD", "PUBL_MONA_CD", "DETAIL_LINK")
 
@@ -65,11 +68,13 @@ def save(name, rows, service, params, total):
             "url": BASE + service}
 
 
-def refresh(name, service, fields, **params):
+def refresh(name, service, fields, *, transform=None, **params):
     key = credentials.get("assembly_api_key")
     session = requests.Session()
     session.headers["User-Agent"] = "Mozilla/5.0 (Macintosh) robinhood-collector"
     rows, total = fetch_all(session, key, service, fields, **params)
+    if transform is not None:
+        rows = transform(rows)
     manifest_path = OUT / "manifest.json"
     manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {"source": BASE, "files": []}
     old = next((f for f in manifest["files"] if f["file"] == name + ".json"), None)
@@ -86,8 +91,28 @@ def refresh(name, service, fields, **params):
     atomic_bytes(manifest_path, json.dumps(manifest, ensure_ascii=False, indent=1).encode())
 
 
+def filter_recent_members(rows):
+    current_path = OUT / "members_current.json"
+    current_codes = (
+        {m.get("MONA_CD") for m in json.loads(current_path.read_text()) if m.get("MONA_CD")}
+        if current_path.exists()
+        else set()
+    )
+    return [
+        m for m in rows
+        if m.get("NAAS_CD") in current_codes
+        or "제21대" in (m.get("GTELT_ERACO") or "")
+        or "제22대" in (m.get("GTELT_ERACO") or "")
+    ]
+
+
 def main():
     check_source("roster", lambda: refresh("members_current", "nwvrqwxyaytdsfvhu", MEMBER_FIELDS, page_size=300))
+    check_source(
+        "members-all",
+        lambda: refresh("members_all", "ALLNAMEMBER", ALL_MEMBER_FIELDS, transform=filter_recent_members, page_size=1000),
+    )
+    check_source("members-sns", lambda: refresh("members_sns", "negnlnyvatsjwocar", SNS_FIELDS, page_size=300))
     for age in (22, 21):
         check_source(f"bills-{age}", lambda: refresh(f"bills_{age}", "nzmimeepazxkubdpn", BILL_FIELDS, AGE=age))
 
