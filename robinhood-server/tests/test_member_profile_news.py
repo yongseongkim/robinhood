@@ -650,3 +650,12 @@ def test_migration_versions_are_unique_across_regular_and_post_deploy():
     paths = list(root.glob("*.sql")) + list((root / "post_deploy").glob("*.sql"))
     versions = [int(p.name.split("_", 1)[0]) for p in paths]
     assert len(versions) == len(set(versions)), f"Duplicate migration versions: {sorted(p.name for p in paths)}"
+
+
+def test_settings_constructs_without_writable_tempdir(monkeypatch):
+    from robinhood_server.config import Settings
+
+    monkeypatch.delenv("ROBINHOOD_PHOTO_CACHE_DIR", raising=False)
+    monkeypatch.setenv("TMPDIR", "/nonexistent-readonly-tmp")
+    cfg = Settings()
+    assert str(cfg.photo_cache_dir) == "/tmp/robinhood-photo-cache"

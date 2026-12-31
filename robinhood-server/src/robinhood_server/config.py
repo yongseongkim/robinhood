@@ -2,7 +2,6 @@ from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import re
-import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -48,13 +47,10 @@ class Settings:
         default_factory=lambda: os.getenv("NAVER_SEARCH_CLIENT_SECRET", ""),
         repr=False,
     )
-    # API 파드는 루트 파일시스템이 읽기 전용이고 /tmp emptyDir만 쓰기 가능하므로 기본 캐시 경로를 /tmp 아래에 둔다.
+    # migration Job처럼 /tmp 마운트가 없는 읽기 전용 컨테이너에서도 import 시 쓰기 검사를 하지 않도록 고정 경로를 사용한다.
     photo_cache_dir: Path = field(
         default_factory=lambda: Path(
-            os.getenv(
-                "ROBINHOOD_PHOTO_CACHE_DIR",
-                str(Path(tempfile.gettempdir()) / "robinhood-photo-cache"),
-            )
+            os.getenv("ROBINHOOD_PHOTO_CACHE_DIR", "/tmp/robinhood-photo-cache")
         )
     )
     photo_cache_ttl_seconds: int = field(
