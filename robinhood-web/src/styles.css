@@ -1123,34 +1123,41 @@ td a:not(.text-link) {
   background: #edf1f4;
   display: block;
 }
-.region-map .map-region[role="button"] {
-  cursor: pointer;
-}
 .region-map .map-region path {
   fill: #fff;
   stroke: #cad2d8;
   stroke-width: 1;
+  vector-effect: non-scaling-stroke;
 }
 .region-map .map-region.selected-region path {
   fill: var(--lime);
   stroke: #96ac21;
   stroke-width: 1.5;
 }
-.region-map .map-region:hover path,
-.region-map .map-region:focus-visible path {
+.region-map.is-interactive .map-region {
+  cursor: pointer;
+}
+.region-map.is-interactive .map-region:hover path,
+.region-map.is-interactive .map-region:focus-visible path {
   fill: #e6f2ce;
 }
-.region-map .map-region.selected-region:hover path {
+.region-map.is-interactive .map-region.selected-region:hover path {
   fill: var(--lime);
 }
-.region-map .map-region text {
-  fill: #7a8790;
+.region-map .map-label {
+  fill: #5f6c75;
   font-size: 23px;
   pointer-events: none;
   font-family: "Noto Sans KR", sans-serif;
+  paint-order: stroke;
+  stroke: #edf1f4;
+  stroke-width: 0.2em;
+  stroke-linejoin: round;
 }
-.region-map .map-region.selected-region text {
+.region-map .map-label.selected-label {
   fill: var(--ink);
+  font-weight: 600;
+  stroke: var(--lime);
 }
 .region-map.dark-map {
   background: #121417;
@@ -1160,19 +1167,26 @@ td a:not(.text-link) {
   stroke: #121417;
   stroke-width: 1;
 }
-.region-map.dark-map .map-region text {
-  fill: #aeb8b0;
+.region-map.dark-map.is-interactive .map-region:hover path,
+.region-map.dark-map.is-interactive .map-region:focus-visible path {
+  fill: #3a4f44;
 }
-.region-map.dark-map .selected-region path {
+.region-map.dark-map .map-label {
+  fill: #d0d9d2;
+  stroke: #121417;
+}
+.region-map.dark-map .selected-region path,
+.region-map.dark-map.is-interactive .selected-region:hover path {
   fill: var(--lime);
 }
-.region-map.dark-map .selected-region text {
+.region-map.dark-map .map-label.selected-label {
   fill: var(--ink);
+  stroke: var(--lime);
 }
-.region-map.fit-map text {
-  font-size: 12px;
+.region-map.fit-map .map-label {
+  font-size: inherit;
 }
-.region-map.national-map text {
+.region-map.national-map .map-label {
   font-size: 18px;
 }
 .map-step-label {
@@ -1361,6 +1375,9 @@ td a:not(.text-link) {
   background: var(--ink);
   border-color: var(--ink);
   color: #fff;
+}
+.map-cluster.readonly {
+  cursor: default;
 }
 .map-cluster.positioned {
   position: absolute;

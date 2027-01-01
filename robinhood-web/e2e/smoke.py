@@ -11,6 +11,62 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'robinhood-server/src'))
 
 
+UI_INVARIANTS_JS = r"""
+() => {
+  const issues = [];
+  if (document.documentElement.scrollWidth > window.innerWidth + 1) {
+    issues.push(`horizontal_overflow:${document.documentElement.scrollWidth}>${window.innerWidth}`);
+  }
+  const bodyText = document.body.innerText || '';
+  for (const bad of ['NaN', 'undefined', '[object Object]', 'Infinity']) {
+    if (bodyText.includes(bad)) issues.push(`bad_text:${bad}`);
+  }
+  for (const svg of Array.from(document.querySelectorAll('svg.region-map'))) {
+    const svgRect = svg.getBoundingClientRect();
+    if (svgRect.width < 40 || svgRect.height < 40) continue;
+    const nodes = Array.from(svg.querySelectorAll('path, text'));
+    const lastPath = nodes.map(n => n.tagName.toLowerCase()).lastIndexOf('path');
+    const firstText = nodes.findIndex(n => n.tagName.toLowerCase() === 'text');
+    if (firstText !== -1 && firstText < lastPath) {
+      issues.push(`svg_paint_order:${svg.getAttribute('class')}`);
+    }
+    const texts = Array.from(svg.querySelectorAll('text')).map(t => ({
+      text: (t.textContent || '').trim(),
+      rect: t.getBoundingClientRect(),
+    })).filter(t => t.text.length > 0 && t.rect.width > 0 && t.rect.height > 0);
+    for (const t of texts) {
+      if (t.rect.left < svgRect.left - 2 || t.rect.right > svgRect.right + 2 ||
+          t.rect.top < svgRect.top - 2 || t.rect.bottom > svgRect.bottom + 2) {
+        issues.push(`svg_label_clipped:${t.text}`);
+      }
+    }
+    for (let i = 0; i < texts.length; i++) {
+      for (let j = i + 1; j < texts.length; j++) {
+        const a = texts[i].rect, b = texts[j].rect;
+        const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+        const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+        if (ox > 2 && oy > 2) issues.push(`svg_label_overlap:${texts[i].text}/${texts[j].text}`);
+      }
+    }
+  }
+  for (const a of Array.from(document.querySelectorAll('a'))) {
+    const r = a.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) continue;
+    const href = a.getAttribute('href');
+    if (!href || href === '#') issues.push(`dead_link:${(a.textContent || '').trim()}`);
+  }
+  for (const el of Array.from(document.querySelectorAll('div, section, article, svg, g, path, span, p, li, tr'))) {
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) continue;
+    if (getComputedStyle(el).cursor !== 'pointer') continue;
+    if (el.closest('a, button, label, summary, select, input, [role="button"], [role="tab"], [role="link"], [data-sheet-header]')) continue;
+    issues.push(`false_pointer:${el.tagName}.${el.getAttribute('class') || ''}`);
+  }
+  return issues;
+}
+"""
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--url', help='Test an existing server instead of the in-process API')
@@ -55,15 +111,31 @@ def main():
             expect(page.get_by_role('heading', name=title, exact=True).first).to_be_visible()
             expect(page.locator('.loading')).to_have_count(0)
 
+        def assert_ui_invariants(context_name):
+            issues = page.evaluate(UI_INVARIANTS_JS)
+            assert not issues, f'{context_name} ({page.url}): {issues}'
+
         def capture(name):
-            assert not page.evaluate('document.documentElement.scrollWidth > innerWidth'), page.url
+            assert_ui_invariants(name)
             page.screenshot(path=str(output / (name + '.png')), full_page=True)
 
         visit('/', '우리 지역 국회의원')
         expect(page.get_by_role('heading', name='지금 바로 볼 공개 기록 브리핑', exact=True)).to_be_visible()
         expect(page.locator('main')).not_to_contain_text('이 지역 지방의회 자료는 아직 연결되지 않았습니다.')
         expect(page.get_by_label('시·도', exact=True)).to_have_value('')
+        national_labels = [t.strip() for t in page.locator('.region-map.national-map text').all_text_contents()]
+        assert '서울' in national_labels and '세종' in national_labels, national_labels
         capture('home-desktop')
+        page.get_by_label('시·도', exact=True).select_option('서울')
+        expect(page.locator('.region-map.fit-map text').first).to_be_visible()
+        assert_ui_invariants('home-seoul-fit-map')
+        page.get_by_label('시·군·구', exact=True).select_option('서울 마포구')
+        expect(page.locator('.region-map.fit-map text').first).to_be_visible()
+        assert_ui_invariants('home-mapo-fit-map')
+        page.get_by_label('시·도', exact=True).select_option('경기')
+        expect(page.locator('.region-map.fit-map text').first).to_be_visible()
+        assert_ui_invariants('home-gyeonggi-fit-map')
+        visit('/', '우리 지역 국회의원')
         page.get_by_label('통합 검색어', exact=True).fill('호텔')
         page.get_by_role('button', name='목적별 검색').click()
         expect(page.get_by_role('heading', name=re.compile(r'호텔.*검색 결과'))).to_be_visible()
@@ -133,9 +205,30 @@ def main():
         visit('/places', '자주 결제한 장소')
         expect(page.locator('.place-card').first).to_be_visible()
         expect(page.locator('.scope-bar')).to_contain_text(latest_year)
+        expect(page.locator('.map-current-region')).not_to_contain_text('▾')
         capture('places-desktop')
         page.locator('.place-card').first.click()
         expect(page.locator('.scope-bar')).to_contain_text(latest_year)
+        compact_svg = page.locator('.compact-map .region-map')
+        assert 'is-interactive' not in (compact_svg.get_attribute('class') or '')
+        hover_pt = compact_svg.evaluate('''svg => {
+            for (const path of svg.querySelectorAll('.map-region:not(.selected-region) path')) {
+                const r = path.getBoundingClientRect();
+                const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+                if (document.elementFromPoint(cx, cy) === path) return { x: cx, y: cy };
+            }
+            return null;
+        }''')
+        assert hover_pt is not None
+        page.mouse.move(hover_pt['x'], hover_pt['y'])
+        hover_style = page.evaluate('''({x, y}) => {
+            const el = document.elementFromPoint(x, y);
+            return {
+                fill: getComputedStyle(el).fill,
+                cursor: getComputedStyle(el.parentElement).cursor,
+            };
+        }''', hover_pt)
+        assert hover_style['fill'] == 'rgb(255, 255, 255)' and hover_style['cursor'] != 'pointer', hover_style
         capture('place-detail-desktop')
         page.get_by_role('tab', name='의회 경비', exact=True).click()
         expect(page.locator('.scope-bar')).to_contain_text(council_year)

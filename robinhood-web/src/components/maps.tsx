@@ -58,17 +58,34 @@ function loadSDK(clientId: string) {
   return sdkPromise;
 }
 
-// 수도권·충청·영남처럼 면적이 좁고 인접한 시·도의 SVG 라벨이 겹치지 않도록 중심 좌표를 보정한다.
+// 수도권·충청·영남처럼 면적이 좁고 인접한 시·도의 SVG 라벨이 서로 겹치지 않도록 중심 좌표를 보정한다.
 const NATIONAL_LABEL_OFFSET: Record<string, [number, number]> = {
-  서울: [10, -14],
+  서울: [0, 3],
   인천: [-34, 8],
-  경기: [24, 18],
-  세종: [-28, -12],
-  대전: [16, 14],
-  대구: [6, 8],
-  울산: [24, -8],
-  부산: [14, 14],
+  경기: [20, 22],
+  세종: [-12, -16],
+  충남: [-18, 12],
+  충북: [16, -6],
+  대전: [4, 14],
+  경북: [4, -10],
+  대구: [0, 8],
+  울산: [16, -6],
+  부산: [14, 10],
+  경남: [-8, 6],
 };
+
+function regionLabel(f: MapFeature, dense: boolean) {
+  if (f.sgg) {
+    const base = f.sgg.replace(/구$/, "");
+    if (!dense) return base;
+    // 경기처럼 시·구가 촘촘한 확대 지도에서는 '성남시분당' 대신 '분당', '파주시' 대신 '파주'로 줄여 겹침을 줄인다.
+    if (base.includes("시") && !base.endsWith("시")) {
+      return base.replace(/^.+시/, "");
+    }
+    return base.replace(/[시군]$/, "");
+  }
+  return f.short || f.name.replace(/서울\s*/, "");
+}
 
 export function RegionMap({
   features,
@@ -86,10 +103,18 @@ export function RegionMap({
   autoFit?: boolean;
 }) {
   const svg = useRef<SVGSVGElement>(null);
-  const [fit, setFit] = useState("");
+  const [fit, setFit] = useState<{
+    viewBox: string;
+    fontSize: number;
+    visibleCodes: Set<string>;
+  } | null>(null);
   const isNational = !autoFit && features.some((f) => f.short === "서울");
+  const dense = autoFit && features.length > 20;
   useEffect(() => {
-    if (!autoFit || !svg.current || !features.length) return;
+    if (!autoFit || !svg.current || !features.length) {
+      setFit(null);
+      return;
+    }
     const boxes = Array.from(svg.current.querySelectorAll("path")).map((p) =>
       p.getBBox(),
     );
@@ -97,8 +122,66 @@ export function RegionMap({
       y = Math.min(...boxes.map((b) => b.y));
     const right = Math.max(...boxes.map((b) => b.x + b.width)),
       bottom = Math.max(...boxes.map((b) => b.y + b.height));
-    setFit(`${x - 15} ${y - 15} ${right - x + 30} ${bottom - y + 30}`);
-  }, [autoFit, features]);
+    const width = Math.max(right - x, 1);
+    const height = Math.max(bottom - y, 1);
+    // 축소된 viewBox 크기에 비례해 여백과 라벨 글자 크기를 맞추고, 밀집 권역에서 겹치는 작은 라벨은 숨긴다.
+    const pad = Math.max(width, height) * 0.12;
+    const vbW = width + pad * 2;
+    const vbH = height + pad * 2;
+    const ratio =
+      features.length > 30
+        ? 0.022
+        : features.length > 15
+          ? 0.027
+          : features.length > 5
+            ? 0.034
+            : 0.042;
+    const fontSize = Math.min(vbW, vbH) * ratio;
+    const order = features
+      .map((f, i) => ({
+        f,
+        area: (boxes[i]?.width || 0) * (boxes[i]?.height || 0),
+        isSelected: selected === f.name || selected === f.short,
+      }))
+      .sort((a, b) =>
+        a.isSelected !== b.isSelected
+          ? a.isSelected
+            ? -1
+            : 1
+          : b.area - a.area,
+      );
+    const placed: { l: number; r: number; t: number; b: number }[] = [];
+    const visibleCodes = new Set<string>();
+    const gap = fontSize * 0.2;
+    for (const item of order) {
+      const label = regionLabel(item.f, dense);
+      const halfW = (label.length * fontSize * 1.1) / 2;
+      const halfH = (fontSize * 1.3) / 2;
+      const box = {
+        l: item.f.cx - halfW,
+        r: item.f.cx + halfW,
+        t: item.f.cy - halfH,
+        b: item.f.cy + halfH,
+      };
+      const overlaps = placed.some(
+        (p) =>
+          box.l < p.r + gap &&
+          box.r + gap > p.l &&
+          box.t < p.b + gap &&
+          box.b + gap > p.t,
+      );
+      if (item.isSelected || !overlaps) {
+        placed.push(box);
+        visibleCodes.add(item.f.code);
+      }
+    }
+    setFit({
+      viewBox: `${x - pad} ${y - pad} ${vbW} ${vbH}`,
+      fontSize,
+      visibleCodes,
+    });
+  }, [autoFit, features, selected, dense]);
+  const interactive = Boolean(onSelect);
   return (
     <svg
       ref={svg}
@@ -106,45 +189,73 @@ export function RegionMap({
         "region-map" +
         (dark ? " dark-map" : "") +
         (autoFit ? " fit-map" : "") +
-        (isNational ? " national-map" : "")
+        (isNational ? " national-map" : "") +
+        (interactive ? " is-interactive" : "")
       }
-      viewBox={autoFit && fit ? fit : viewBox}
-      role={onSelect ? "group" : "img"}
+      viewBox={autoFit && fit ? fit.viewBox : viewBox}
+      role={interactive ? "group" : "img"}
       aria-label="행정구역 지도"
     >
-      {features.map((f) => {
-        const label =
-          f.sgg?.replace(/구$/, "") || f.short || f.name.replace(/서울\s*/, "");
-        const [dx, dy] = isNational
-          ? NATIONAL_LABEL_OFFSET[label] || [0, 0]
-          : [0, 0];
-        return (
-          <g
-            key={f.code}
-            role={onSelect ? "button" : undefined}
-            tabIndex={onSelect ? 0 : undefined}
-            aria-label={f.name}
-            onClick={() => onSelect?.(f)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                onSelect?.(f);
+      {/* 모든 행정구역 폴리곤을 먼저 그린 뒤 라벨 레이어를 뒤에 두어 서울·세종 등 좁은 지역 글자가 인접 시·도에 가리지 않게 한다. */}
+      <g className="map-polygons">
+        {features.map((f) => {
+          const isSelected = selected === f.name || selected === f.short;
+          return (
+            <g
+              key={f.code}
+              role={interactive ? "button" : undefined}
+              tabIndex={interactive ? 0 : undefined}
+              aria-label={interactive ? f.name : undefined}
+              onClick={interactive ? () => onSelect?.(f) : undefined}
+              onKeyDown={
+                interactive
+                  ? (e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onSelect?.(f);
+                      }
+                    }
+                  : undefined
               }
-            }}
-            className={
-              selected === f.name || selected === f.short
-                ? "map-region selected-region"
-                : "map-region"
-            }
-          >
-            <title>{f.name}</title>
-            <path d={f.d} />
-            <text x={f.cx + dx} y={f.cy + dy} textAnchor="middle">
-              {label}
-            </text>
-          </g>
-        );
-      })}
+              className={
+                isSelected ? "map-region selected-region" : "map-region"
+              }
+            >
+              {interactive && <title>{f.name}</title>}
+              <path d={f.d} />
+            </g>
+          );
+        })}
+      </g>
+      {(!autoFit || fit) && (
+        <g
+          className="map-labels"
+          aria-hidden="true"
+          style={autoFit && fit ? { fontSize: fit.fontSize } : undefined}
+        >
+          {features.map((f) => {
+            if (autoFit && fit && !fit.visibleCodes.has(f.code)) return null;
+            const isSelected = selected === f.name || selected === f.short;
+            const label = regionLabel(f, dense);
+            const [dx, dy] = isNational
+              ? NATIONAL_LABEL_OFFSET[label] || [0, 0]
+              : [0, 0];
+            return (
+              <text
+                key={f.code}
+                className={
+                  isSelected ? "map-label selected-label" : "map-label"
+                }
+                x={f.cx + dx}
+                y={f.cy + dy}
+                textAnchor="middle"
+              >
+                {label}
+              </text>
+            );
+          })}
+        </g>
+      )}
     </svg>
   );
 }
@@ -200,10 +311,12 @@ export function PlaceMap({
     map.current = new sdk.Map(surface.current, {
       center: new sdk.LatLng(f.lat!, f.lng!),
       zoom: compact ? 11 : 10,
-      zoomControl: true,
+      zoomControl: !compact,
       mapTypeControl: !compact,
-      scaleControl: true,
+      scaleControl: !compact,
       mapDataControl: true,
+      scrollWheel: !compact,
+      draggable: !compact,
       zoomControlOptions: { position: sdk.Position.TOP_RIGHT },
     });
     return () => {
@@ -220,22 +333,35 @@ export function PlaceMap({
     for (const c of list) {
       const f = features.find((f) => f.name === c.region);
       if (!f || f.lat === undefined || f.lng === undefined) continue;
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "map-cluster" + (c.region === region ? " active" : "");
-      button.textContent =
+      const label =
         c.region.replace("서울 ", "") +
         (clusters.length ? " " + count(c.venues) : "");
-      button.setAttribute(
-        "aria-label",
-        c.region + (clusters.length ? " " + c.venues + "곳" : " 지역 위치"),
-      );
-      button.onclick = () => onRegion?.(c.region);
+      let node: HTMLElement;
+      if (onRegion) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className =
+          "map-cluster" + (c.region === region ? " active" : "");
+        button.textContent = label;
+        button.setAttribute(
+          "aria-label",
+          c.region + (clusters.length ? " " + c.venues + "곳" : " 지역 위치"),
+        );
+        button.onclick = () => onRegion(c.region);
+        node = button;
+      } else {
+        const badge = document.createElement("div");
+        badge.className =
+          "map-cluster readonly" + (c.region === region ? " active" : "");
+        badge.textContent = label;
+        badge.setAttribute("aria-label", c.region + " 지역 위치");
+        node = badge;
+      }
       markers.push(
         new sdk.Marker({
           map: map.current,
           position: new sdk.LatLng(f.lat, f.lng),
-          icon: { content: button, anchor: new sdk.Point(30, 12) },
+          icon: { content: node, anchor: new sdk.Point(30, 12) },
         }),
       );
     }
@@ -304,10 +430,7 @@ export function PlaceMap({
           </div>
         </div>
       )}
-      <div className="map-current-region">
-        {region || "서울 전체"}
-        {onRegion && <span> ▾</span>}
-      </div>
+      <div className="map-current-region">{region || "서울 전체"}</div>
       {!compact && (
         <button
           type="button"
