@@ -53,37 +53,98 @@ export function Transaction({ id }: { id: string }) {
         }
       />
       <ScopeBar scope={data.scope} />
-      <div className="metrics">
-        <Stat
-          accent
-          label="거래 1건 금액"
-          value={won(data.amount)}
-          detail={data.amount < 0 ? "취소·반환 금액" : "아래 날짜의 거래 금액"}
-        />
-        <Stat
-          label="거래일·시각"
-          value={data.time || "시각 미기재"}
-          detail={data.date + " · " + (data.weekday || "")}
-        />
-        <Stat
-          label="기재 인원"
-          value={data.attendees ? count(data.attendees) + "명" : "미기재"}
-          detail={
-            political
-              ? "정치자금 자료에는 인원 정보 없음"
-              : "공개 집행내역에 적힌 인원"
-          }
-        />
-        <Stat
-          label="이 거래의 1인당 금액"
-          value={data.perPerson ? won(data.perPerson) : "계산하지 않음"}
-          detail={
-            data.perPerson
-              ? "거래 금액 ÷ 기재 인원 · 원 단위 반올림"
-              : "계산 가능한 금액·인원이 필요합니다."
-          }
-        />
-      </div>
+      {/* 정치자금 원자료에는 시각과 인원 항목이 없어 빈 KPI 카드 대신 거래처 바로가기를 표시한다. */}
+      {political && !data.time && !data.attendees ? (
+        <div className="metrics adaptive-metrics">
+          <Stat
+            accent
+            label={
+              data.amount < 0 ? "거래 1건 금액 (취소·반환)" : "거래 1건 금액"
+            }
+            value={won(data.amount)}
+            detail={
+              data.pair
+                ? `연결된 원거래(${won(data.pair.amount)})와 합산 순액 ${won(data.amount + data.pair.amount)}`
+                : data.amount < 0
+                  ? "취소·반환 금액"
+                  : "아래 날짜의 거래 금액"
+            }
+          />
+          <Stat
+            label="거래일 · 결제수단"
+            value={data.date + (data.payment ? " · " + data.payment : "")}
+            detail={
+              (data.category?.replaceAll("_", " · ") || "분류 미기재") +
+              " · 시각·인원 원자료 미수록"
+            }
+          />
+          <section className="dark-callout-card">
+            <div className="spotlight-card-top">
+              <span className="inline-badge lime">거래처 바로가기</span>
+              {data.payeeRegion && (
+                <span className="spotlight-meta">{data.payeeRegion}</span>
+              )}
+            </div>
+            <h3>{data.payee || "거래처 미기재"}</h3>
+            <p>
+              정치자금 원자료에는 시각·인원 항목이 없어 비어 있는 카드 대신
+              거래처 연결을 바로 보여줍니다.
+            </p>
+            {data.merchantId && (
+              <Link
+                className="lime-link"
+                href={href("/places/" + data.merchantId, {
+                  fundingType: data.fundingType,
+                  mealOnly: "false",
+                  report:
+                    political &&
+                    data.docId.startsWith("ka:" + data.date?.slice(0, 4))
+                      ? data.docId
+                      : undefined,
+                  start: data.scope.start,
+                  end: data.scope.end,
+                })}
+              >
+                같은 거래처의 다른 공개 거래 확인 →
+              </Link>
+            )}
+          </section>
+        </div>
+      ) : (
+        <div className="metrics">
+          <Stat
+            accent
+            label="거래 1건 금액"
+            value={won(data.amount)}
+            detail={
+              data.amount < 0 ? "취소·반환 금액" : "아래 날짜의 거래 금액"
+            }
+          />
+          <Stat
+            label="거래일·시각"
+            value={data.time || "시각 미기재"}
+            detail={data.date + " · " + (data.weekday || "")}
+          />
+          <Stat
+            label="기재 인원"
+            value={data.attendees ? count(data.attendees) + "명" : "미기재"}
+            detail={
+              political
+                ? "정치자금 자료에는 인원 정보 없음"
+                : "공개 집행내역에 적힌 인원"
+            }
+          />
+          <Stat
+            label="이 거래의 1인당 금액"
+            value={data.perPerson ? won(data.perPerson) : "계산하지 않음"}
+            detail={
+              data.perPerson
+                ? "거래 금액 ÷ 기재 인원 · 원 단위 반올림"
+                : "계산 가능한 금액·인원이 필요합니다."
+            }
+          />
+        </div>
+      )}
       {data.duplicateOf && (
         <Notice>
           다른 공개 문서에 다시 실린 거래로 합계에서 제외합니다.{" "}

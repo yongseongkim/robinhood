@@ -1,7 +1,17 @@
 import { useEffect, useState } from "react";
-import { FileText, Landmark, Map, MapPin, Menu, Users, X } from "lucide-react";
+import {
+  FileText,
+  Highlighter,
+  Landmark,
+  Map,
+  MapPin,
+  Menu,
+  Search as SearchIcon,
+  Users,
+  X,
+} from "lucide-react";
 import { GeoContext, MetaContext, useResource } from "./api";
-import { Link, useLocation } from "./router";
+import { Link, navigate, useLocation } from "./router";
 import { Notice, ResourceState } from "./components/ui";
 import { Home } from "./pages/Home";
 import { Members } from "./pages/Members";
@@ -12,11 +22,14 @@ import { Places, PlaceDetail } from "./pages/Places";
 import { Fiscal } from "./pages/Fiscal";
 import { Sources } from "./pages/Sources";
 import { Transaction } from "./pages/Transaction";
+import { Search } from "./pages/Search";
+import { Findings } from "./pages/Findings";
 import type { Geo, Meta } from "./types";
 
 const navigation = [
-  { href: "/", label: "내 지역", icon: MapPin },
+  { href: "/", label: "홈·탐사", icon: MapPin },
   { href: "/members", label: "의원·정당", icon: Users },
+  { href: "/findings", label: "포착·이슈", icon: Highlighter },
   { href: "/rankings", label: "비교·장소", icon: Map },
   { href: "/fiscal", label: "나라 살림", icon: Landmark },
   { href: "/sources", label: "출처·방법", icon: FileText },
@@ -30,6 +43,8 @@ function PageRouter({ path }: { path: string }) {
   } catch {
     return <NotFound />;
   }
+  if (parts[0] === "search") return <Search />;
+  if (parts[0] === "findings") return <Findings />;
   if (parts[0] === "members")
     return id ? <Profile key={id} id={id} /> : <Members />;
   if (parts[0] === "councils") return <Councils />;
@@ -65,9 +80,21 @@ export default function App() {
   useEffect(() => {
     document.title = "나랏일보고서";
   }, [path]);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        navigate("/search");
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   const active = (to: string) =>
     to === "/"
-      ? path === "/" || path.startsWith("/councils")
+      ? path === "/" ||
+        path.startsWith("/councils") ||
+        path.startsWith("/search")
       : path.startsWith(to) ||
         (to === "/rankings" && path.startsWith("/places"));
   return (
@@ -92,17 +119,38 @@ export default function App() {
               </Link>
             ))}
           </nav>
-          <span className="data-mode">공개 수집 자료</span>
-          <button
-            className="menu-button"
-            aria-label={menu ? "메뉴 닫기" : "메뉴 열기"}
-            aria-expanded={menu}
-            aria-controls="mobile-menu"
-            onClick={() => setMenu((v) => !v)}
-          >
-            {menu ? <X size={19} /> : <Menu size={19} />}
-            <span>메뉴</span>
-          </button>
+          <div className="header-actions">
+            <Link
+              className="quick-search-link"
+              href="/search"
+              aria-label="통합 검색 열기"
+            >
+              <SearchIcon size={14} aria-hidden="true" />
+              <span>의원·동네·키워드 검색</span>
+              <kbd>⌘K</kbd>
+            </Link>
+            <span className="data-mode">공개 수집 자료</span>
+          </div>
+          <div className="mobile-header-actions">
+            <Link
+              className="mobile-search-button"
+              href="/search"
+              aria-label="통합 검색"
+            >
+              <SearchIcon size={15} aria-hidden="true" />
+              <span>검색</span>
+            </Link>
+            <button
+              className="menu-button"
+              aria-label={menu ? "메뉴 닫기" : "메뉴 열기"}
+              aria-expanded={menu}
+              aria-controls="mobile-menu"
+              onClick={() => setMenu((v) => !v)}
+            >
+              {menu ? <X size={18} /> : <Menu size={18} />}
+              <span>메뉴</span>
+            </button>
+          </div>
         </div>
         {menu && (
           <nav
@@ -115,6 +163,7 @@ export default function App() {
                 {n.label}
               </Link>
             ))}
+            <Link href="/search">목적별 통합 검색</Link>
             <Link href="/places">자주 결제한 장소</Link>
             <Link href="/councils">지방의회 경비</Link>
           </nav>
@@ -143,16 +192,18 @@ export default function App() {
       </main>
       <footer className="app-footer">
         <span>나랏일보고서</span>
-        <span>기간·재원·출처를 함께 확인하세요.</span>
+        <span>
+          기간·재원·출처를 함께 확인하세요. 자동 포착은 위반 확정이 아닙니다.
+        </span>
         <Link href="/sources">데이터와 확인 방법 →</Link>
       </footer>
       <nav className="bottom-nav" aria-label="빠른 이동">
         {[
-          { href: "/", label: "내 지역", icon: MapPin },
+          { href: "/", label: "홈·탐사", icon: MapPin },
           { href: "/members", label: "의원", icon: Users },
+          { href: "/findings", label: "포착", icon: Highlighter },
           { href: "/places", label: "장소", icon: Map },
-          { href: "/fiscal", label: "나라 살림", icon: Landmark },
-          { href: "/sources", label: "출처", icon: FileText },
+          { href: "/fiscal", label: "살림", icon: Landmark },
         ].map((n) => (
           <Link
             key={n.href}

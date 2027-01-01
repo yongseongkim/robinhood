@@ -129,6 +129,7 @@ export function Places() {
   const { params } = useLocation();
   const { funding, start, end } = placeFilters(params, useMeta());
   const narrow = useNarrow();
+  const [sheetCollapsed, setSheetCollapsed] = useState(false);
   const region = params.get("region") || "서울 영등포구",
     q = params.get("q") || "",
     sort = params.get("sort") || "payments";
@@ -199,37 +200,55 @@ export function Places() {
                 수와는 다릅니다.
               </p>
             </section>
-            <section className="place-sidebar" aria-label="지역 장소 목록">
-              <div className="sheet-handle" />
+            <section
+              className={
+                "place-sidebar" +
+                (narrow && sheetCollapsed ? " is-collapsed" : "")
+              }
+              aria-label="지역 장소 목록"
+            >
+              <div
+                className={narrow ? "sheet-header-toggle" : undefined}
+                data-sheet-header=""
+                onClick={(e) => {
+                  if (!narrow) return;
+                  const target = e.target as HTMLElement;
+                  if (target.closest("select, button, a, input, label")) return;
+                  setSheetCollapsed((v) => !v);
+                }}
+              >
+                <div className="sheet-handle" />
+                <div className="place-results-title">
+                  <h2>
+                    {region} · {count(data.total)}곳
+                  </h2>
+                  <Select
+                    label="장소 지역"
+                    value={region}
+                    options={[
+                      { value: "서울", label: "서울 전체" },
+                      ...data.clusters
+                        .filter((c) => c.region.startsWith("서울 "))
+                        .sort((a, b) => a.region.localeCompare(b.region, "ko"))
+                        .map((c) => ({
+                          value: c.region,
+                          label: c.region.replace("서울 ", ""),
+                        })),
+                    ]}
+                    onChange={(region) => changeFilters({ region })}
+                  />
+                </div>
+                <p className="caption">
+                  {data.scope.start}–{data.scope.end} ·{" "}
+                  {periodLabel(data.scope)} · 결제{" "}
+                  {count(data.summary.payments)}건
+                </p>
+              </div>
               <SearchForm
                 value={q}
                 placeholder="가게 이름 또는 지역 검색"
                 onSearch={(q) => changeFilters({ q })}
               />
-              <div className="place-results-title">
-                <h2>
-                  {region} · {count(data.total)}곳
-                </h2>
-                <Select
-                  label="장소 지역"
-                  value={region}
-                  options={[
-                    { value: "서울", label: "서울 전체" },
-                    ...data.clusters
-                      .filter((c) => c.region.startsWith("서울 "))
-                      .sort((a, b) => a.region.localeCompare(b.region, "ko"))
-                      .map((c) => ({
-                        value: c.region,
-                        label: c.region.replace("서울 ", ""),
-                      })),
-                  ]}
-                  onChange={(region) => changeFilters({ region })}
-                />
-              </div>
-              <p className="caption">
-                {data.scope.start}–{data.scope.end} · {periodLabel(data.scope)}{" "}
-                · 결제 {count(data.summary.payments)}건
-              </p>
               <div className="place-card-list">
                 {data.rows.map((p) => (
                   <PlaceCard key={p.id} place={p} scope={data.scope} />

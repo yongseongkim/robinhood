@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { query, useMeta, useResource } from "../api";
-import { changeFilters, Link, useLocation } from "../router";
+import { changeFilters, href, Link, useLocation } from "../router";
 import { count, percent, shortWon, won } from "../format";
 import {
   LegislatorHeader,
@@ -255,35 +255,47 @@ export function Profile({ id }: { id: string }) {
       )}
       {tab === "overview" && (
         <div className="three-columns">
-          <Panel
-            title={leg ? "정치자금" : "직책 경비"}
-            description={data.scope.label}
-          >
+          <section className="dark-callout-card">
+            <span className="inline-badge lime">
+              {leg ? "정치자금 · 최근 거래 & 포착" : "직책 경비 · 최근 집행"}
+            </span>
             {preview ? (
               <>
-                <div className="preview-amount">
+                <div className="spotlight-figure lime">
                   단건 지출 {won(preview.amount)}
                 </div>
                 <p>
                   {preview.payee} · {preview.description}
                 </p>
-                <p className="caption">
+                <p>
                   {preview.date} · {preview.payment || "결제수단 미기재"}
                 </p>
                 <Link
-                  className="text-link"
+                  className="lime-link"
                   href={"/transactions/" + preview.id}
                 >
                   거래 한 건 확인 →
                 </Link>
               </>
             ) : (
-              <Empty />
+              <p>선택한 범위에 거래 기록이 없습니다.</p>
             )}
-            <button className="button-link" onClick={() => current("money")}>
+            {data.findings.length > 0 && (
+              <Link
+                className="lime-link"
+                href={href("/findings", { subjectId: data.subject.id })}
+              >
+                자동 포착 기록 {count(data.findings.length)}건 확인 →
+              </Link>
+            )}
+            <button
+              type="button"
+              className="button-link primary"
+              onClick={() => current("money")}
+            >
               지출 내역 보기 →
             </button>
-          </Panel>
+          </section>
           <Panel
             title="신고재산"
             description={
