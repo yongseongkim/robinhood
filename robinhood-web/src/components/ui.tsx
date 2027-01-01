@@ -397,9 +397,15 @@ export function Bars({
   return values.length ? (
     <div className={"bars " + color}>
       {values.map((r, i) => (
-        <div className="bar-row" key={r.name}>
+        <div
+          className={"bar-row" + (i === 0 ? " is-leading" : "")}
+          key={r.name}
+        >
           <div>
-            <span>{r.name}</span>
+            <span className="bar-label-group">
+              {i === 0 && <span className="rank-badge">1위</span>}
+              <span>{r.name}</span>
+            </span>
             <span className="numeric" title={won(r.amount)}>
               {shortWon(r.amount)}
               {total && total > 0
@@ -459,6 +465,7 @@ export function MonthlyChart({
           const bar = (Math.abs(value || 0) / max) * amplitude;
           const x = i * 62 + 20;
           const y = value !== null && value >= 0 ? baseline - bar : baseline;
+          const isPeak = value !== null && Math.abs(value) === max && max > 0;
           return (
             <g key={d.month}>
               <title>
@@ -474,11 +481,22 @@ export function MonthlyChart({
                 y={y}
                 width="38"
                 height={value === null ? 0 : Math.max(1, bar)}
-                rx="1"
-                fill={Math.abs(value || 0) === max ? "#e2ff3a" : "#1e4d7b"}
+                rx="2"
+                fill={isPeak ? "#141414" : "#1e4d7b"}
               />
+              {isPeak && value !== null && (
+                <rect
+                  x={x}
+                  y={value >= 0 ? y : y + Math.max(1, bar) - 4}
+                  width="38"
+                  height={Math.min(4, Math.max(1, bar))}
+                  fill="#e2ff3a"
+                />
+              )}
               <text
-                className="chart-values"
+                className={
+                  "chart-values" + (isPeak ? " chart-values-peak" : "")
+                }
                 x={x + 19}
                 y={value !== null && value < 0 ? y + bar + 13 : y - 8}
                 textAnchor="middle"
@@ -489,7 +507,12 @@ export function MonthlyChart({
                     ? count(value)
                     : shortWon(value)}
               </text>
-              <text x={x + 19} y="209" textAnchor="middle">
+              <text
+                className={isPeak ? "chart-month-peak" : undefined}
+                x={x + 19}
+                y="209"
+                textAnchor="middle"
+              >
                 {Number(d.month.slice(5))}월
               </text>
             </g>

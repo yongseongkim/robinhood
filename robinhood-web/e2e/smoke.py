@@ -60,8 +60,21 @@ def main():
             page.screenshot(path=str(output / (name + '.png')), full_page=True)
 
         visit('/', '우리 지역 국회의원')
+        expect(page.get_by_role('heading', name='지금 바로 볼 공개 기록 브리핑', exact=True)).to_be_visible()
+        expect(page.locator('main')).not_to_contain_text('이 지역 지방의회 자료는 아직 연결되지 않았습니다.')
         expect(page.get_by_label('시·도', exact=True)).to_have_value('')
         capture('home-desktop')
+        page.get_by_label('통합 검색어', exact=True).fill('호텔')
+        page.get_by_role('button', name='목적별 검색').click()
+        expect(page.get_by_role('heading', name=re.compile(r'호텔.*검색 결과'))).to_be_visible()
+        expect(page.locator('main')).to_contain_text('라마다광주호텔')
+        capture('search-desktop')
+        page.get_by_role('link', name='포착·이슈', exact=True).first.click()
+        expect(page.get_by_role('heading', name='형광펜 포착 · 한 번 더 볼 지출 기록', exact=True)).to_be_visible()
+        expect(page.locator('main')).to_contain_text('자동 포착 ≠ 법령 위반 확정')
+        capture('findings-desktop')
+        visit('/', '우리 지역 국회의원')
+        expect(page.get_by_label('시·도', exact=True)).to_have_value('')
         page.get_by_label('시·도', exact=True).select_option('인천')
         page.get_by_label('시·군·구', exact=True).select_option('인천 연수구')
         page.get_by_label('읍·면·동', exact=True).select_option(label='연수1동')
@@ -135,6 +148,8 @@ def main():
         visit('/transactions/ka22-24_163113', '거래 상세')
         expect(page.locator('main')).to_contain_text('취소·반환')
         expect(page.locator('main')).to_contain_text('90,000원')
+        expect(page.locator('.metrics')).not_to_contain_text('계산하지 않음')
+        capture('transaction-desktop')
         visit('/transactions/mapo-f0a850f38629-28', '거래 상세')
         expect(page.locator('.metrics')).to_contain_text('27,500원')
         visit('/transactions/yangcheon-a08f8a0e72a6-216', '거래 상세')
@@ -164,15 +179,19 @@ def main():
 
         page.set_viewport_size({'width': 390, 'height': 844})
         for path, title, name in [('/', '우리 지역 국회의원', 'home-mobile'),
+                                   ('/search?q=호텔', '“호텔” 검색 결과', 'search-mobile'),
+                                   ('/findings', '형광펜 포착 · 한 번 더 볼 지출 기록', 'findings-mobile'),
                                    ('/places', '자주 결제한 장소', 'places-mobile'),
                                    ('/members/na-279', '정청래', 'profile-mobile'),
                                    ('/fiscal', '나라 살림', 'fiscal-mobile')]:
             visit(path, title)
             if path == '/':
                 expect(page.get_by_role('link', name='현직 의원 전체 보기')).to_be_visible()
-            else:
+            elif path not in ('/search?q=호텔', '/findings'):
                 expect(page.locator('.scope-bar').first).to_be_visible()
             capture(name)
+        menu_box = page.get_by_role('button', name='메뉴 열기').bounding_box()
+        assert menu_box and menu_box['height'] >= 44, menu_box
         page.get_by_role('button', name='메뉴 열기').click()
         expect(page.get_by_role('navigation', name='모바일 주 메뉴')).to_be_visible()
         assert not errors, errors

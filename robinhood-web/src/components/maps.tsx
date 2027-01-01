@@ -58,6 +58,18 @@ function loadSDK(clientId: string) {
   return sdkPromise;
 }
 
+// 수도권·충청·영남처럼 면적이 좁고 인접한 시·도의 SVG 라벨이 겹치지 않도록 중심 좌표를 보정한다.
+const NATIONAL_LABEL_OFFSET: Record<string, [number, number]> = {
+  서울: [10, -14],
+  인천: [-34, 8],
+  경기: [24, 18],
+  세종: [-28, -12],
+  대전: [16, 14],
+  대구: [6, 8],
+  울산: [24, -8],
+  부산: [14, 14],
+};
+
 export function RegionMap({
   features,
   selected,
@@ -75,6 +87,7 @@ export function RegionMap({
 }) {
   const svg = useRef<SVGSVGElement>(null);
   const [fit, setFit] = useState("");
+  const isNational = !autoFit && features.some((f) => f.short === "서울");
   useEffect(() => {
     if (!autoFit || !svg.current || !features.length) return;
     const boxes = Array.from(svg.current.querySelectorAll("path")).map((p) =>
@@ -90,40 +103,48 @@ export function RegionMap({
     <svg
       ref={svg}
       className={
-        "region-map" + (dark ? " dark-map" : "") + (autoFit ? " fit-map" : "")
+        "region-map" +
+        (dark ? " dark-map" : "") +
+        (autoFit ? " fit-map" : "") +
+        (isNational ? " national-map" : "")
       }
       viewBox={autoFit && fit ? fit : viewBox}
       role={onSelect ? "group" : "img"}
       aria-label="행정구역 지도"
     >
-      {features.map((f) => (
-        <g
-          key={f.code}
-          role={onSelect ? "button" : undefined}
-          tabIndex={onSelect ? 0 : undefined}
-          aria-label={f.name}
-          onClick={() => onSelect?.(f)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              onSelect?.(f);
+      {features.map((f) => {
+        const label =
+          f.sgg?.replace(/구$/, "") || f.short || f.name.replace(/서울\s*/, "");
+        const [dx, dy] = isNational
+          ? NATIONAL_LABEL_OFFSET[label] || [0, 0]
+          : [0, 0];
+        return (
+          <g
+            key={f.code}
+            role={onSelect ? "button" : undefined}
+            tabIndex={onSelect ? 0 : undefined}
+            aria-label={f.name}
+            onClick={() => onSelect?.(f)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                onSelect?.(f);
+              }
+            }}
+            className={
+              selected === f.name || selected === f.short
+                ? "map-region selected-region"
+                : "map-region"
             }
-          }}
-          className={
-            selected === f.name || selected === f.short
-              ? "map-region selected-region"
-              : "map-region"
-          }
-        >
-          <title>{f.name}</title>
-          <path d={f.d} />
-          <text x={f.cx} y={f.cy} textAnchor="middle">
-            {f.sgg?.replace(/구$/, "") ||
-              f.short ||
-              f.name.replace(/서울\s*/, "")}
-          </text>
-        </g>
-      ))}
+          >
+            <title>{f.name}</title>
+            <path d={f.d} />
+            <text x={f.cx + dx} y={f.cy + dy} textAnchor="middle">
+              {label}
+            </text>
+          </g>
+        );
+      })}
     </svg>
   );
 }
@@ -238,12 +259,14 @@ export function PlaceMap({
     }
     onRefresh?.();
   };
+  // 모바일 지도 하단의 재검색 버튼과 클러스터 배지가 겹치지 않도록 상위 4개 구만 표시한다.
   const shown = [...clusters]
     .filter((c) => c.region.startsWith("서울 "))
     .sort((a, b) => b.payments - a.payments)
-    .slice(0, compact ? 0 : 6);
+    .slice(0, compact ? 0 : 4);
   const selected = clusters.find((c) => c.region === region);
-  if (selected && !shown.some((c) => c.region === region)) shown.push(selected);
+  if (!compact && selected && !shown.some((c) => c.region === region))
+    shown.push(selected);
   return (
     <div className={"place-map-wrap" + (compact ? " compact-map" : "")}>
       <div className="map-canvas" ref={surface} hidden={!live} />
