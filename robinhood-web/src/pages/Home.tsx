@@ -126,6 +126,26 @@ export function Home() {
   const selectRegion = (nextRegion: string) =>
     changeFilters({ region: nextRegion, dong: "", district: "" });
 
+  const scrollToLocalRegion = () => {
+    window.requestAnimationFrame(() => {
+      document
+        .getElementById("local-region")
+        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  };
+
+  const matchNeighborhood = (q: string, allowPartial: boolean) => {
+    const list = geo?.neighborhoods || [];
+    const matched =
+      list.find((d) => d.name === q) ||
+      (allowPartial ? list.find((d) => d.name.includes(q)) : undefined);
+    if (!matched) return null;
+    const ownerCity = (geo?.sigungu || []).find(
+      (c) => c.code === matched.municipality,
+    );
+    return ownerCity ? { city: ownerCity.name, dong: matched.code } : null;
+  };
+
   const submitIntentSearch = (e: FormEvent) => {
     e.preventDefault();
     const q = searchText.trim();
@@ -138,6 +158,16 @@ export function Home() {
       return;
     }
     if (intent === "region") {
+      const matchedDong = matchNeighborhood(q, true);
+      if (matchedDong) {
+        changeFilters({
+          region: matchedDong.city,
+          dong: matchedDong.dong,
+          district: "",
+        });
+        scrollToLocalRegion();
+        return;
+      }
       const matchedCity = (geo?.sigungu || []).find(
         (c) => c.name.includes(q) || (c.sgg && c.sgg.includes(q)),
       );
@@ -146,10 +176,12 @@ export function Home() {
       );
       if (matchedCity) {
         selectRegion(matchedCity.name);
+        scrollToLocalRegion();
         return;
       }
       if (matchedSido) {
         selectRegion(matchedSido.short || matchedSido.name);
+        scrollToLocalRegion();
         return;
       }
       navigate(href("/search", { q, mode: "members" }));
@@ -159,7 +191,22 @@ export function Home() {
       navigate(href("/search", { q, mode: "members" }));
       return;
     }
-    navigate(href("/search", { q, mode: "transactions" }));
+    if (intent === "transactions") {
+      navigate(href("/search", { q, mode: "transactions" }));
+      return;
+    }
+    const exactDong = matchNeighborhood(q, false);
+    if (exactDong) {
+      changeFilters({
+        region: exactDong.city,
+        dong: exactDong.dong,
+        district: "",
+      });
+      scrollToLocalRegion();
+      return;
+    }
+    // 통합 검색은 mode를 고정하지 않아 거래·장소·의원 중 실제 결과가 있는 탭으로 자동 연결한다.
+    navigate(href("/search", { q }));
   };
 
   const totalTx = Object.values(meta.counts || {}).reduce((s, v) => s + v, 0);
@@ -448,7 +495,7 @@ export function Home() {
         </div>
       </section>
 
-      <div className="page stack">
+      <div className="page stack" id="local-region">
         <div className="region-section-head">
           <div>
             <div className="caption">나랏일보고서 / 홈 · 내 지역</div>

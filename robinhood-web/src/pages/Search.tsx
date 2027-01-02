@@ -40,11 +40,14 @@ export function Search() {
   const meta = useMeta();
   const { params } = useLocation();
   const q = params.get("q") || "";
-  const mode = (params.get("mode") as SearchMode) || "transactions";
+  const explicitMode = params.get("mode") as SearchMode | null;
   const funding = params.get("fundingType") || "POLITICAL_FUND";
   const isPolitical = funding === "POLITICAL_FUND";
   const report = params.get("report") || meta.reports[0]?.id || "";
-  const year = params.get("year") || "2024";
+  const councilYears = meta.councilYears?.length
+    ? meta.councilYears.map(String)
+    : ["2024", "2023"];
+  const year = params.get("year") || councilYears[0] || "2024";
   const page = Number(params.get("page")) || 1;
   const [draft, setDraft] = useState(q);
 
@@ -57,7 +60,7 @@ export function Search() {
         fundingType: funding,
         report,
         q,
-        page: mode === "transactions" ? page : 1,
+        page: !explicitMode || explicitMode === "transactions" ? page : 1,
         pageSize: 12,
       }
     : {
@@ -65,7 +68,7 @@ export function Search() {
         start: `${year}-01-01`,
         end: `${year}-12-31`,
         q,
-        page: mode === "transactions" ? page : 1,
+        page: !explicitMode || explicitMode === "transactions" ? page : 1,
         pageSize: 12,
       };
 
@@ -83,7 +86,7 @@ export function Search() {
         start: isPolitical ? undefined : `${year}-01-01`,
         end: isPolitical ? undefined : `${year}-12-31`,
         q,
-        page: mode === "places" ? page : 1,
+        page: explicitMode === "places" ? page : 1,
         pageSize: 10,
       }),
   );
@@ -97,13 +100,31 @@ export function Search() {
       query({
         fundingType: funding,
         q,
-        page: mode === "findings" ? page : 1,
+        page: explicitMode === "findings" ? page : 1,
         pageSize: 10,
       }),
   );
   const rosterRes = useResource<Roster>(
     "roster?" + query({ q: q || undefined }),
   );
+
+  // URL에 탭이 명시되지 않은 통합 검색에서는 의원 실명 일치 → 거래 → 장소 → 포착 → 의원 순으로 실제 결과가 있는 탭을 연다.
+  const mode: SearchMode =
+    explicitMode ||
+    (!q
+      ? "transactions"
+      : rosterRes.data?.rows.some((m) => m.name === q)
+        ? "members"
+        : (txRes.data?.total || 0) > 0
+          ? "transactions"
+          : (placeRes.data?.total || 0) > 0
+            ? "places"
+            : (findingRes.data?.total || 0) > 0
+              ? "findings"
+              : (rosterRes.data?.total || 0) > 0
+                ? "members"
+                : "transactions");
+
   const sourcesRes = useResource<SourcesData>(
     mode === "findings" ? "sources" : null,
   );
@@ -113,20 +134,24 @@ export function Search() {
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    changeFilters({ q: draft.trim(), page: "" });
+    changeFilters({ q: draft.trim(), mode: "", page: "" });
   };
 
-  const toggleFunding = () => {
+  const toggleFunding = (forceTransactions = false) => {
+    const nextMode =
+      forceTransactions || mode === "members" ? "transactions" : mode;
     if (isPolitical) {
       changeFilters({
         fundingType: "COUNCIL_OPERATION",
+        mode: nextMode,
         report: "",
-        year: "2024",
+        year: councilYears[0] || "2024",
         page: "",
       });
     } else {
       changeFilters({
         fundingType: "POLITICAL_FUND",
+        mode: nextMode,
         report: meta.reports[0]?.id || "",
         year: "",
         page: "",
@@ -140,7 +165,7 @@ export function Search() {
   return (
     <div className="page stack">
       <PageHeader
-        title={q ? `“${q}” 검색 결과` : "목적별 통합 검색"}
+        title={q ? `"${q}" 검색 결과` : "목적별 통합 검색"}
         context="목적별 통합 검색"
         description="의원·동네·가게뿐 아니라 개별 거래 내역 키워드와 포착 기록까지 재원을 분리해 확인합니다."
       />
@@ -178,10 +203,12 @@ export function Search() {
             onChange={(nextFunding) =>
               changeFilters({
                 fundingType: nextFunding,
+                mode: mode === "members" ? "transactions" : mode,
                 report:
                   nextFunding === "POLITICAL_FUND"
                     ? meta.reports[0]?.id || ""
                     : "",
+                year: nextFunding === "POLITICAL_FUND" ? "" : year,
                 page: "",
               })
             }
@@ -202,7 +229,7 @@ export function Search() {
             <Select
               label="집계 연도"
               value={year}
-              options={["2025", "2024", "2023", "2022"].map((y) => ({
+              options={councilYears.map((y) => ({
                 value: y,
                 label: y + "년",
               }))}
@@ -256,7 +283,7 @@ export function Search() {
           <button
             type="button"
             className="switch-funding"
-            onClick={toggleFunding}
+            onClick={() => toggleFunding(false)}
           >
             {isPolitical
               ? "지방의회 업무추진비로 전환 →"
@@ -266,17 +293,32 @@ export function Search() {
       </div>
 
       <div className="scope-bar">
-        <div>
-          <span className="inline-badge blue-solid">단일 재원 집계</span>
-          <span>
-            {scope
-              ? `${scope.label} (${scope.start} – ${scope.end})`
-              : fundingLabel}
-          </span>
-          <span className="fund-label">
-            다른 재원과 합산하지 않음 · 취소·반환 음수 건 별도 표기
-          </span>
-        </div>
+        {mode === "members" ? (
+          <div>
+            <span className="inline-badge blue-solid">현직 의원 명부</span>
+            <span>
+              열린국회정보 현직 명부 기준
+              {rosterRes.data?.asOf
+                ? ` (${rosterRes.data.asOf.slice(0, 10)} 확인)`
+                : ""}
+            </span>
+            <span className="fund-label">
+              재원·연도 필터와 별개로 이름·선거구 대조
+            </span>
+          </div>
+        ) : (
+          <div>
+            <span className="inline-badge blue-solid">단일 재원 집계</span>
+            <span>
+              {scope
+                ? `${scope.label} (${scope.start} – ${scope.end})`
+                : fundingLabel}
+            </span>
+            <span className="fund-label">
+              다른 재원과 합산하지 않음 · 취소·반환 음수 건 별도 표기
+            </span>
+          </div>
+        )}
       </div>
 
       <div className="search-columns">
@@ -565,7 +607,7 @@ export function Search() {
             <button
               type="button"
               className="button-link"
-              onClick={toggleFunding}
+              onClick={() => toggleFunding(true)}
             >
               {isPolitical
                 ? `지방의회 경비에서 ${q ? `“${q}”` : "키워드"} 검색 →`

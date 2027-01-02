@@ -167,31 +167,33 @@ export function Profile({ id }: { id: string }) {
         />
       )}
       <Tabs items={tabItems} value={tab} onChange={current} />
-      <div className="filters">
-        {leg ? (
-          <ReportControls params={params} />
-        ) : (
-          <>
-            <Select
-              label="집계 연도"
-              value={year}
-              options={meta.councilYears.map((y) => ({
-                value: String(y),
-                label: y + "년",
-              }))}
-              onChange={(year) => changeFilters({ year })}
-            />
-            <Select
-              label="경비 재원"
-              value={funding}
-              options={Object.entries(meta.fundingTypes)
-                .filter(([f]) => f !== "POLITICAL_FUND")
-                .map(([value, f]) => ({ value, label: f.label }))}
-              onChange={(fundingType) => changeFilters({ fundingType })}
-            />
-          </>
-        )}
-      </div>
+      {(tab === "overview" || tab === "money") && (
+        <div className="filters">
+          {leg ? (
+            <ReportControls params={params} />
+          ) : (
+            <>
+              <Select
+                label="집계 연도"
+                value={year}
+                options={meta.councilYears.map((y) => ({
+                  value: String(y),
+                  label: y + "년",
+                }))}
+                onChange={(year) => changeFilters({ year })}
+              />
+              <Select
+                label="경비 재원"
+                value={funding}
+                options={Object.entries(meta.fundingTypes)
+                  .filter(([f]) => f !== "POLITICAL_FUND")
+                  .map(([value, f]) => ({ value, label: f.label }))}
+                onChange={(fundingType) => changeFilters({ fundingType })}
+              />
+            </>
+          )}
+        </div>
+      )}
       {(tab === "overview" || tab === "money") && (
         <>
           <ScopeBar scope={data.scope} />

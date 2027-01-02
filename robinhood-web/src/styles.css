@@ -257,6 +257,8 @@ select {
   line-height: 1.5;
   letter-spacing: -0.045em;
   margin: 7px 0 8px;
+  font-feature-settings: "palt" 1;
+  hanging-punctuation: first;
 }
 .page-header > p {
   color: var(--soft);
@@ -2960,6 +2962,9 @@ td a:not(.text-link) {
   flex-direction: column;
   gap: 12px;
   min-width: 0;
+}
+.dark-callout-card .inline-badge {
+  align-self: flex-start;
 }
 .dark-callout-card h2,
 .dark-callout-card h3 {

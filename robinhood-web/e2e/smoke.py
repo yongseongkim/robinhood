@@ -136,15 +136,29 @@ def main():
         expect(page.locator('.region-map.fit-map text').first).to_be_visible()
         assert_ui_invariants('home-gyeonggi-fit-map')
         visit('/', '우리 지역 국회의원')
+        page.get_by_role('tab', name='내 동네 (읍·면·동/구)', exact=True).click()
+        page.get_by_label('통합 검색어', exact=True).fill('연수1동')
+        page.get_by_role('button', name='목적별 검색').click()
+        expect(page.get_by_role('heading', name='송영길', exact=True)).to_be_visible()
+        expect(page.get_by_label('시·군·구', exact=True)).to_have_value('인천 연수구')
+        visit('/', '우리 지역 국회의원')
         page.get_by_label('통합 검색어', exact=True).fill('호텔')
         page.get_by_role('button', name='목적별 검색').click()
         expect(page.get_by_role('heading', name=re.compile(r'호텔.*검색 결과'))).to_be_visible()
         expect(page.locator('main')).to_contain_text('라마다광주호텔')
         capture('search-desktop')
+        page.get_by_role('tab', name=re.compile(r'의원·지역구')).click()
+        page.get_by_role('button', name='지방의회 업무추진비로 전환 →', exact=True).click()
+        expect(page.get_by_role('tab', name=re.compile(r'개별 거래 키워드'))).to_have_attribute('aria-selected', 'true')
         page.get_by_role('link', name='포착·이슈', exact=True).first.click()
         expect(page.get_by_role('heading', name='형광펜 포착 · 한 번 더 볼 지출 기록', exact=True)).to_be_visible()
         expect(page.locator('main')).to_contain_text('자동 포착 ≠ 법령 위반 확정')
+        expect(page.locator('.finding-card').first).not_to_contain_text('공개 지출 기록')
         capture('findings-desktop')
+        visit('/findings?subjectId=na-279', '형광펜 포착 · 한 번 더 볼 지출 기록')
+        expect(page.locator('.notice')).to_be_visible()
+        page.get_by_role('button', name=re.compile(r'^전체 포착 \(')).click()
+        expect(page).not_to_have_url(re.compile(r'subjectId='))
         visit('/', '우리 지역 국회의원')
         expect(page.get_by_label('시·도', exact=True)).to_have_value('')
         page.get_by_label('시·도', exact=True).select_option('인천')
@@ -183,9 +197,13 @@ def main():
         expect(page.locator('tbody tr')).to_have_count(1)
         page.get_by_role('link', name='정청래', exact=True).click()
         expect(page.get_by_role('heading', name='정청래', exact=True)).to_be_visible()
+        callout_badge = page.locator('.dark-callout-card .inline-badge').first.bounding_box()
+        assert callout_badge and callout_badge['width'] < 260, callout_badge
         for tab in ['정치자금', '신고재산', '법안·표결', '출처']:
             page.get_by_role('tab', name=tab, exact=True).click()
             expect(page.get_by_role('tab', name=tab, exact=True)).to_have_attribute('aria-selected', 'true')
+            if tab in ('신고재산', '법안·표결', '출처'):
+                expect(page.locator('.filters')).to_have_count(0)
             assert len(page.locator('main').inner_text()) > 300
 
         visit('/members?report=ka:2024-22&month=2024-06', '의원·정당 찾아보기')
@@ -272,7 +290,7 @@ def main():
 
         page.set_viewport_size({'width': 390, 'height': 844})
         for path, title, name in [('/', '우리 지역 국회의원', 'home-mobile'),
-                                   ('/search?q=호텔', '“호텔” 검색 결과', 'search-mobile'),
+                                   ('/search?q=호텔', '"호텔" 검색 결과', 'search-mobile'),
                                    ('/findings', '형광펜 포착 · 한 번 더 볼 지출 기록', 'findings-mobile'),
                                    ('/places', '자주 결제한 장소', 'places-mobile'),
                                    ('/members/na-279', '정청래', 'profile-mobile'),

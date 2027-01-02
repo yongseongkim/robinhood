@@ -266,6 +266,7 @@ export type Finding = {
   id: string;
   ruleId: string;
   code: string;
+  fundingType?: string;
   explanation: string;
   sourceId?: string;
   observed: Record<string, unknown> & {
