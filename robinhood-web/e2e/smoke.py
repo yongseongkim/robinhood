@@ -125,6 +125,11 @@ def main():
         expect(page.get_by_label('시·도', exact=True)).to_have_value('')
         national_labels = [t.strip() for t in page.locator('.region-map.national-map text').all_text_contents()]
         assert '서울' in national_labels and '세종' in national_labels, national_labels
+        bar_widths = page.evaluate("""() => {
+            const panel = Array.from(document.querySelectorAll('.panel')).find(p => p.innerText.includes('단골 식당 Top 4'));
+            return panel ? Array.from(panel.querySelectorAll('.bar-track > span')).map(s => s.getBoundingClientRect().width) : [];
+        }""")
+        assert len(bar_widths) >= 2 and bar_widths[0] >= bar_widths[1], bar_widths
         capture('home-desktop')
         page.get_by_label('시·도', exact=True).select_option('서울')
         expect(page.locator('.region-map.fit-map text').first).to_be_visible()
@@ -141,6 +146,10 @@ def main():
         page.get_by_role('button', name='목적별 검색').click()
         expect(page.get_by_role('heading', name='송영길', exact=True)).to_be_visible()
         expect(page.get_by_label('시·군·구', exact=True)).to_have_value('인천 연수구')
+        visit('/', '우리 지역 국회의원')
+        page.get_by_label('통합 검색어', exact=True).fill('마포구')
+        page.get_by_role('button', name='목적별 검색').click()
+        expect(page.get_by_label('시·군·구', exact=True)).to_have_value('서울 마포구')
         visit('/', '우리 지역 국회의원')
         page.get_by_label('통합 검색어', exact=True).fill('호텔')
         page.get_by_role('button', name='목적별 검색').click()
@@ -260,6 +269,7 @@ def main():
         expect(page.locator('main')).to_contain_text('취소·반환')
         expect(page.locator('main')).to_contain_text('90,000원')
         expect(page.locator('.metrics')).not_to_contain_text('계산하지 않음')
+        expect(page.locator('main')).not_to_contain_text('차량_주유')
         capture('transaction-desktop')
         visit('/transactions/mapo-f0a850f38629-28', '거래 상세')
         expect(page.locator('.metrics')).to_contain_text('27,500원')
@@ -287,6 +297,11 @@ def main():
         expect(page.get_by_role('link', name='의회 공개 게시판').first).to_be_visible()
         expect(page.locator('main')).to_contain_text('게시글을 찾지 못한 달')
         expect(page).not_to_have_url(re.compile(r'[?&]page=2(?:&|$)'))
+
+        page.set_viewport_size({'width': 768, 'height': 900})
+        for path, title in [('/', '우리 지역 국회의원'), ('/places', '자주 결제한 장소')]:
+            visit(path, title)
+            assert_ui_invariants(f'tablet-768-{path}')
 
         page.set_viewport_size({'width': 390, 'height': 844})
         for path, title, name in [('/', '우리 지역 국회의원', 'home-mobile'),

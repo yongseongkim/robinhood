@@ -205,6 +205,14 @@ export function Home() {
       scrollToLocalRegion();
       return;
     }
+    const exactCity = (geo?.sigungu || []).find(
+      (c) => c.name === q || c.sgg === q,
+    );
+    if (exactCity) {
+      selectRegion(exactCity.name);
+      scrollToLocalRegion();
+      return;
+    }
     // 통합 검색은 mode를 고정하지 않아 거래·장소·의원 중 실제 결과가 있는 탭으로 자동 연결한다.
     navigate(href("/search", { q }));
   };
@@ -451,10 +459,16 @@ export function Home() {
                     : "보고분 지출 비교"}
                 </div>
                 <h3>
-                  {topSpenders.data?.rows
-                    .slice(0, 3)
-                    .map((r) => `${r.name}(${shortWon(r.value)})`)
-                    .join(" · ") || "동일 보고 기간 지출 상위"}
+                  {topSpenders.data?.rows.length
+                    ? topSpenders.data.rows.slice(0, 3).map((r, i) => (
+                        <span key={r.id || r.name}>
+                          {i > 0 && " · "}
+                          <span className="spotlight-entry">
+                            {r.name}({shortWon(r.value)})
+                          </span>
+                        </span>
+                      ))
+                    : "동일 보고 기간 지출 상위"}
                 </h3>
                 <p className="spotlight-detail">
                   {topSpenders.data?.scope.label || "최근 보고분"} · 중앙값{" "}
@@ -479,10 +493,16 @@ export function Home() {
                   {topAsset ? "+" + shortWon(topAsset.value) : "신고재산 증감"}
                 </div>
                 <h3>
-                  {topAssets.data?.rows
-                    .slice(0, 3)
-                    .map((r) => `${r.name}(+${shortWon(r.value)})`)
-                    .join(" · ") || "정기 재산신고 1년 증감 상위"}
+                  {topAssets.data?.rows.length
+                    ? topAssets.data.rows.slice(0, 3).map((r, i) => (
+                        <span key={r.id || r.name}>
+                          {i > 0 && " · "}
+                          <span className="spotlight-entry">
+                            {r.name}(+{shortWon(r.value)})
+                          </span>
+                        </span>
+                      ))
+                    : "정기 재산신고 1년 증감 상위"}
                 </h3>
                 <p className="spotlight-detail">
                   신고가액 기준 · 시세나 실현 소득과 다르며 가족 신고분이
@@ -743,8 +763,10 @@ export function Home() {
             {topPlaces.data ? (
               <Bars
                 rows={topPlaces.data.rows.slice(0, 4).map((p) => ({
-                  name: `${p.name} (${count(p.payerCount)}명 · ${count(p.payments)}건)`,
-                  amount: p.amount,
+                  name: `${p.name} (${count(p.payerCount)}명)`,
+                  amount: p.payments,
+                  display: `${count(p.payments)}건 · ${shortWon(p.amount)}`,
+                  title: `${count(p.payments)}건 · 순지출 ${won(p.amount)}`,
                 }))}
               />
             ) : (

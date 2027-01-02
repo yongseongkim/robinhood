@@ -387,7 +387,7 @@ export function Bars({
   max = 7,
   color = "blue",
 }: {
-  rows: Category[];
+  rows: (Category & { display?: string; title?: string })[];
   total?: number | null;
   max?: number;
   color?: string;
@@ -406,9 +406,9 @@ export function Bars({
               {i === 0 && <span className="rank-badge">1위</span>}
               <span>{r.name}</span>
             </span>
-            <span className="numeric" title={won(r.amount)}>
-              {shortWon(r.amount)}
-              {total && total > 0
+            <span className="numeric" title={r.title || won(r.amount)}>
+              {r.display || shortWon(r.amount)}
+              {!r.display && total && total > 0
                 ? " · " + ((r.amount / total) * 100).toFixed(1) + "%"
                 : ""}
             </span>

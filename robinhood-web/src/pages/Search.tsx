@@ -331,7 +331,7 @@ export function Search() {
                 <div className="section-heading">
                   <h2>
                     개별 거래 내역
-                    {q ? ` · “${q}” 포함` : ""} {count(txRes.data.total)}건
+                    {q ? ` · "${q}" 포함` : ""} {count(txRes.data.total)}건
                   </h2>
                   <p className="caption">
                     각 카드는 거래 1건이며 클릭 시 원문 출처와 행 번호를 확인할

@@ -185,7 +185,7 @@ export function Transaction({ id }: { id: string }) {
                 ["거래에 기재된 지역", data.payeeRegion || "지역 미기재"],
                 ["날짜·시각", data.date + " " + (data.time || "(시각 미기재)")],
                 ["결제수단", data.payment],
-                ["분류", data.category],
+                ["분류", data.category?.replaceAll("_", " · ")],
                 ["분류 근거", data.categorySource],
                 ...(political
                   ? ([

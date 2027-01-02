@@ -1675,6 +1675,9 @@ td a:not(.text-link) {
     top: auto;
     bottom: 36px;
   }
+  .map-provider-state {
+    display: none;
+  }
   .place-map-wrap {
     aspect-ratio: 1/1.2;
   }
@@ -1693,6 +1696,23 @@ td a:not(.text-link) {
   .merchant-columns,
   .detail-columns {
     grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  }
+}
+@media (max-width: 960px) {
+  .header-inner {
+    padding: 0 20px;
+    gap: 14px;
+  }
+  .brand small,
+  .quick-search-link span,
+  .quick-search-link kbd {
+    display: none;
+  }
+  .quick-search-link {
+    padding: 7px 10px;
+  }
+  .panel .two-columns {
+    grid-template-columns: 1fr;
   }
 }
 @media (max-width: 700px) {
@@ -2760,6 +2780,12 @@ td a:not(.text-link) {
   font-weight: 600;
   line-height: 1.45;
   color: var(--dark-text);
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+.spotlight-entry {
+  display: inline-block;
+  white-space: nowrap;
 }
 .spotlight-detail {
   font-size: 12px;
