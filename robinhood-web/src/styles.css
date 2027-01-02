@@ -259,6 +259,7 @@ select {
   margin: 7px 0 8px;
   font-feature-settings: "palt" 1;
   hanging-punctuation: first;
+  word-break: keep-all;
 }
 .page-header > p {
   color: var(--soft);
@@ -584,7 +585,7 @@ a.member-ranking-row:hover {
 }
 .members-toolbar > .tabs {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 0;
   border-bottom: 1px solid var(--rule);
 }
@@ -1109,7 +1110,7 @@ td a:not(.text-link) {
 }
 @media (max-width: 600px) {
   .fiscal-trend-chart svg text {
-    font-size: 24px;
+    font-size: 16px;
   }
 }
 .map-steps > .panel {
@@ -1172,6 +1173,10 @@ td a:not(.text-link) {
 .region-map.dark-map.is-interactive .map-region:hover path,
 .region-map.dark-map.is-interactive .map-region:focus-visible path {
   fill: #3a4f44;
+}
+.region-map.dark-map.is-interactive .map-region:focus-visible {
+  outline: 2px solid var(--lime);
+  outline-offset: 2px;
 }
 .region-map.dark-map .map-label {
   fill: #d0d9d2;
@@ -1637,6 +1642,21 @@ td a:not(.text-link) {
   .place-card-list {
     max-height: 660px;
   }
+}
+.search-field:focus-within,
+.intent-form:focus-within,
+.search-query-box:focus-within {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+.stat-value {
+  word-break: keep-all;
+}
+.table-scroll td:first-child {
+  white-space: nowrap;
+}
+.hero-copy h1 {
+  word-break: keep-all;
 }
 @media (max-width: 1100px) {
   .header-inner {
@@ -3091,6 +3111,21 @@ td a:not(.text-link) {
   border-radius: 10px;
 }
 
+.search-field:focus-within,
+.intent-form:focus-within,
+.search-query-box:focus-within {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+.stat-value {
+  word-break: keep-all;
+}
+.table-scroll td:first-child {
+  white-space: nowrap;
+}
+.hero-copy h1 {
+  word-break: keep-all;
+}
 @media (max-width: 1100px) {
   .hero-inner {
     width: calc(100% - 56px);
@@ -3154,9 +3189,32 @@ td a:not(.text-link) {
   .button-link,
   .select-control select,
   .range-control input,
-  .range-control button {
+  .range-control button,
+  .search-field button,
+  .search-clear-btn,
+  .subnav a,
+  .map-zoom button,
+  .chart-data summary,
+  .ministry-list summary,
+  .rules-list summary,
+  .record-filter-chip {
     min-height: 44px;
     font-size: 12px;
+  }
+  .subnav a,
+  .chart-data summary,
+  .ministry-list summary,
+  .rules-list summary {
+    display: inline-flex;
+    align-items: center;
+  }
+  .ministry-list summary,
+  .rules-list summary {
+    display: flex;
+  }
+  .scope-bar .fund-label {
+    border-left: 0;
+    padding-left: 0;
   }
   .pagination {
     font-size: 12px;

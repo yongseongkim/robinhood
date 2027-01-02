@@ -66,7 +66,7 @@ export function Profile({ id }: { id: string }) {
   const { params } = useLocation();
   const meta = useMeta();
   const report = params.get("report") || meta.reports[0]?.id || "ka:2024-22",
-    year = params.get("year") || String(meta.councilYears[0]),
+    year = params.get("year") || String(meta.councilYears?.[0] || 2024),
     funding = params.get("fundingType") || "COUNCIL_OPERATION";
   const resource = useResource<ProfileData>(
     "subjects/" +
@@ -118,25 +118,27 @@ export function Profile({ id }: { id: string }) {
     (sum, n) => sum + n,
     0,
   );
-  const tabItems = [
-    { value: "overview", label: "한눈에" },
-    { value: "money", label: leg ? "정치자금" : "직책 경비" },
-    { value: "assets", label: "신고재산" },
-    { value: "activity", label: "법안·표결" },
-    ...(leg
-      ? [
-          {
-            value: "records",
-            label:
-              totalRecords > 0
-                ? "공개기록 (" + count(totalRecords) + ")"
-                : "공개기록",
-          },
-          { value: "news", label: "뉴스" },
-        ]
-      : []),
-    { value: "sources", label: "출처" },
-  ];
+  const tabItems = leg
+    ? [
+        { value: "overview", label: "한눈에" },
+        { value: "money", label: "정치자금" },
+        { value: "assets", label: "신고재산" },
+        { value: "activity", label: "법안·표결" },
+        {
+          value: "records",
+          label:
+            totalRecords > 0
+              ? "공개기록 (" + count(totalRecords) + ")"
+              : "공개기록",
+        },
+        { value: "news", label: "뉴스" },
+        { value: "sources", label: "출처" },
+      ]
+    : [
+        { value: "overview", label: "한눈에" },
+        { value: "money", label: "직책 경비" },
+        { value: "sources", label: "출처" },
+      ];
   return (
     <div className="page stack">
       {leg ? (
@@ -207,28 +209,58 @@ export function Profile({ id }: { id: string }) {
                 data.scope.label + " · " + count(data.summary.count) + "건"
               }
             />
-            <Stat
-              label="신고 순재산"
-              value={shortWon(recent ? recent.amount : asset?.total.cur)}
-              exact={recent ? recent.amount : asset?.total.cur}
-              detail={
-                recent
-                  ? (recent.basis || "등록일 미상") + " 기준 · 수시공개"
-                  : asset
-                    ? asset.source.basis + " 기준 · 정기공개"
-                    : "현재 수집 자료와 미연결"
-              }
-            />
-            <Stat
-              label="대표발의"
-              value={bills ? count(bills.lead) + "건" : "미연결"}
-              detail={"제" + age + "대 · 수집본 기준"}
-            />
-            <Stat
-              label="본회의 표결 참여"
-              value={percent(votes?.participation)}
-              detail="찬성·반대·기권 / 전체 표결"
-            />
+            {leg ? (
+              <>
+                <Stat
+                  label="신고 순재산"
+                  value={shortWon(recent ? recent.amount : asset?.total.cur)}
+                  exact={recent ? recent.amount : asset?.total.cur}
+                  detail={
+                    recent
+                      ? (recent.basis || "등록일 미상") + " 기준 · 수시공개"
+                      : asset
+                        ? asset.source.basis +
+                          (asset.disclosureKind === "occasional"
+                            ? " 기준 · 수시공개"
+                            : " 기준 · 정기공개")
+                        : "현재 수집 자료와 미연결"
+                  }
+                />
+                <Stat
+                  label="대표발의"
+                  value={bills ? count(bills.lead) + "건" : "미연결"}
+                  detail={"제" + age + "대 · 수집본 기준"}
+                />
+                <Stat
+                  label="본회의 표결 참여"
+                  value={percent(votes?.participation)}
+                  detail="찬성·반대·기권 / 전체 표결"
+                />
+              </>
+            ) : (
+              <>
+                <Stat
+                  label="거래 확인 개월"
+                  value={count(data.summary.months) + " / 12개월"}
+                  detail="선택 재원의 거래가 수록된 달"
+                />
+                <Stat
+                  label="월평균 집행액"
+                  value={shortWon(data.summary.monthlyAverage)}
+                  exact={data.summary.monthlyAverage}
+                  detail={
+                    data.summary.months > 0
+                      ? "합계 ÷ 집계 " + data.summary.months + "개월"
+                      : "집계된 거래가 없습니다"
+                  }
+                />
+                <Stat
+                  label="자동 포착 기록"
+                  value={count(data.findings.length) + "건"}
+                  detail="위반 확정 아님 · 원문 대조용"
+                />
+              </>
+            )}
           </div>
           {!leg && (
             <Notice>
@@ -298,92 +330,130 @@ export function Profile({ id }: { id: string }) {
               지출 내역 보기 →
             </button>
           </section>
-          <Panel
-            title="신고재산"
-            description={
-              recent
-                ? recent.published + " 수시공개"
-                : asset
-                  ? asset.source.basis + " 정기신고 기준"
-                  : "수집 자료와 미연결"
-            }
-          >
-            {recent ? (
-              <>
-                <div className="person-amount">
-                  {recent.amount == null
-                    ? "금액 확인 중"
-                    : shortWon(recent.amount)}
-                </div>
-                <p>
-                  {recent.basis || "등록기준일 미확인"} 기준 · 가족 신고분 포함
-                </p>
-                <button
-                  className="button-link"
-                  onClick={() => current("assets")}
-                >
-                  신고 내역 보기 →
-                </button>
-              </>
-            ) : asset ? (
-              <>
-                <KeyValues
-                  rows={[
-                    [
-                      "전년 → 당년",
-                      shortWon(asset.total.prev) +
-                        " → " +
-                        shortWon(asset.total.cur),
-                    ],
-                    ["1년 증감", won(asset.total.change)],
-                  ]}
-                />
-                <p className="caption">
-                  신고가액은 시세와 다를 수 있습니다. 가족 신고분과 정치자금
-                  계좌가 포함됩니다.
-                </p>
-                <button
-                  className="button-link"
-                  onClick={() => current("assets")}
-                >
-                  재산 항목 보기 →
-                </button>
-              </>
-            ) : (
-              <Empty>연결된 정기 재산신고가 없습니다.</Empty>
-            )}
-          </Panel>
-          <Panel
-            title="법안·표결"
-            description={"제" + age + "대 · 수집본 기준"}
-          >
-            {bills ? (
-              <>
-                <p>
-                  대표발의 {count(bills.lead)} · 공동발의 {count(bills.co)}
-                </p>
-                {bills.list[0] && (
+          {leg ? (
+            <>
+              <Panel
+                title="신고재산"
+                description={
+                  recent
+                    ? recent.published + " 수시공개"
+                    : asset
+                      ? asset.source.basis +
+                        (asset.disclosureKind === "occasional"
+                          ? " 수시신고 기준"
+                          : " 정기신고 기준")
+                      : "수집 자료와 미연결"
+                }
+              >
+                {recent ? (
                   <>
-                    <h3>{bills.list[0][1]}</h3>
-                    <p className="caption">
-                      의안 {bills.list[0][0]} · {bills.list[0][3]}
+                    <div className="person-amount">
+                      {recent.amount == null
+                        ? "금액 확인 중"
+                        : shortWon(recent.amount)}
+                    </div>
+                    <p>
+                      {recent.basis || "등록기준일 미확인"} 기준 · 가족 신고분
+                      포함
                     </p>
-                    <p className="caption">
-                      처리 결과: {bills.list[0][4] || "수집 필드 미기재"}
-                    </p>
+                    <button
+                      className="button-link"
+                      onClick={() => current("assets")}
+                    >
+                      신고 내역 보기 →
+                    </button>
                   </>
+                ) : asset ? (
+                  <>
+                    <KeyValues
+                      rows={[
+                        [
+                          "전년 → 당년",
+                          shortWon(asset.total.prev) +
+                            " → " +
+                            shortWon(asset.total.cur),
+                        ],
+                        ["1년 증감", won(asset.total.change)],
+                      ]}
+                    />
+                    <p className="caption">
+                      신고가액은 시세와 다를 수 있습니다. 가족 신고분과 정치자금
+                      계좌가 포함됩니다.
+                    </p>
+                    <button
+                      className="button-link"
+                      onClick={() => current("assets")}
+                    >
+                      재산 항목 보기 →
+                    </button>
+                  </>
+                ) : (
+                  <Empty>연결된 정기 재산신고가 없습니다.</Empty>
                 )}
+              </Panel>
+              <Panel
+                title="법안·표결"
+                description={"제" + age + "대 · 수집본 기준"}
+              >
+                {bills ? (
+                  <>
+                    <p>
+                      대표발의 {count(bills.lead)} · 공동발의 {count(bills.co)}
+                    </p>
+                    {bills.list[0] && (
+                      <>
+                        <h3>{bills.list[0][1]}</h3>
+                        <p className="caption">
+                          의안 {bills.list[0][0]} · {bills.list[0][3]}
+                        </p>
+                        <p className="caption">
+                          처리 결과: {bills.list[0][4] || "수집 필드 미기재"}
+                        </p>
+                      </>
+                    )}
+                    <button
+                      className="button-link"
+                      onClick={() => current("activity")}
+                    >
+                      법안·표결 내역 보기 →
+                    </button>
+                  </>
+                ) : (
+                  <Empty>지방의회 의정활동은 아직 연결되지 않았습니다.</Empty>
+                )}
+              </Panel>
+            </>
+          ) : (
+            <>
+              <Panel
+                title="직책·보유자 이력"
+                description={data.subject.term || "공개 연혁 기준"}
+              >
+                {data.subject.holders?.length ? (
+                  <KeyValues
+                    rows={data.subject.holders.map((h) => [
+                      h.name,
+                      `${h.start}–${h.end}`,
+                    ])}
+                  />
+                ) : (
+                  <Empty>확인된 보유자 이력이 없습니다.</Empty>
+                )}
+              </Panel>
+              <Panel title="집계 범위와 출처" description={data.scope.label}>
+                <p className="caption">
+                  지방의회 직책 경비는 국회의원 정치자금과 별도 재원으로
+                  집계합니다.
+                </p>
                 <button
                   className="button-link"
-                  onClick={() => current("activity")}
+                  onClick={() => current("sources")}
                 >
-                  법안·표결 내역 보기 →
+                  원자료 출처 확인 →
                 </button>
-              </>
-            ) : (
-              <Empty>지방의회 의정활동은 아직 연결되지 않았습니다.</Empty>
-            )}
-          </Panel>
+              </Panel>
+            </>
+          )}
         </div>
       )}
       {tab === "overview" && leg && (
@@ -468,8 +538,8 @@ export function Profile({ id }: { id: string }) {
               {asset.disclosureKind === "occasional"
                 ? "수시재산공개 · "
                 : "정기재산공개 · "}
-              {asset.source.basis} 기준 · {asset.source.published} 공개 ·
-              정기신고 · 가족 신고분 포함
+              {asset.source.basis} 기준 · {asset.source.published} 공개 · 가족
+              신고분 포함
             </SourceNote>
             {asset.latestOccasional && (
               <Panel
@@ -580,46 +650,58 @@ export function Profile({ id }: { id: string }) {
           <>
             <Tabs
               value={params.get("activity") || "bills"}
-              onChange={(activity) => changeFilters({ activity })}
+              onChange={(activity) => {
+                setBillQuery("");
+                changeFilters({ activity });
+              }}
               items={[
                 { value: "bills", label: "대표발의 법안" },
                 { value: "votes", label: "본회의 표결" },
               ]}
             />
             {(params.get("activity") || "bills") === "bills" ? (
-              <Section
-                title={"대표발의 " + count(bills?.lead) + "건"}
-                description={
-                  "공동발의 " +
-                  count(bills?.co) +
-                  "건은 별도 집계 · 제" +
-                  age +
-                  "대"
-                }
-              >
-                <SearchForm
-                  value={billQuery}
-                  placeholder="법안명 검색"
-                  onSearch={setBillQuery}
-                />
-                {bills?.list
-                  .filter((b) => b[1].includes(billQuery))
-                  .map((b) => (
-                    <Panel
-                      key={b[0]}
-                      title={b[1]}
-                      description={"의안번호 " + b[0]}
-                    >
-                      <div className="record-meta">
-                        {b[3]} · {b[2]} · 처리 결과: {b[4] || "미기재"}
-                      </div>
-                      <External url={b[5]}>국회 의안정보에서 확인</External>
-                    </Panel>
-                  ))}
-                {!bills?.list.length && (
-                  <Empty>선택한 대수의 대표발의 자료가 없습니다.</Empty>
-                )}
-              </Section>
+              (() => {
+                const filteredBills = (bills?.list || []).filter((b) =>
+                  b[1].includes(billQuery.trim()),
+                );
+                return (
+                  <Section
+                    title={"대표발의 " + count(bills?.lead) + "건"}
+                    description={
+                      "공동발의 " +
+                      count(bills?.co) +
+                      "건은 별도 집계 · 제" +
+                      age +
+                      "대"
+                    }
+                  >
+                    <SearchForm
+                      value={billQuery}
+                      placeholder="법안명 검색"
+                      onSearch={setBillQuery}
+                    />
+                    {filteredBills.map((b) => (
+                      <Panel
+                        key={b[0]}
+                        title={b[1]}
+                        description={"의안번호 " + b[0]}
+                      >
+                        <div className="record-meta">
+                          {b[3]} · {b[2]} · 처리 결과: {b[4] || "미기재"}
+                        </div>
+                        <External url={b[5]}>국회 의안정보에서 확인</External>
+                      </Panel>
+                    ))}
+                    {!filteredBills.length && (
+                      <Empty>
+                        {billQuery.trim()
+                          ? "검색어와 일치하는 대표발의 법안이 없습니다."
+                          : "선택한 대수의 대표발의 자료가 없습니다."}
+                      </Empty>
+                    )}
+                  </Section>
+                );
+              })()
             ) : votes ? (
               <>
                 <div className="metrics">

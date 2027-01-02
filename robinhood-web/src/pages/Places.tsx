@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ChevronRight, Utensils } from "lucide-react";
-import { query, useMeta, useResource } from "../api";
+import { query, useGeo, useMeta, useResource } from "../api";
 import { changeFilters, href, Link, useLocation } from "../router";
 import { confidence, count, shortWon, won } from "../format";
 import { PlaceMap } from "../components/maps";
@@ -126,6 +126,7 @@ function useNarrow() {
   return narrow;
 }
 export function Places() {
+  const geo = useGeo();
   const { params } = useLocation();
   const { funding, start, end } = placeFilters(params, useMeta());
   const narrow = useNarrow();
@@ -133,6 +134,7 @@ export function Places() {
   const region = params.get("region") || "서울 영등포구",
     q = params.get("q") || "",
     sort = params.get("sort") || "payments";
+  const officialSeoul = new Set((geo?.seoul || []).map((f) => f.name));
   const resource = useResource<PlacesData>(
     "places?" +
       query({
@@ -227,8 +229,22 @@ export function Places() {
                     value={region}
                     options={[
                       { value: "서울", label: "서울 전체" },
+                      ...(region !== "서울" &&
+                      !data.clusters.some(
+                        (c) =>
+                          c.region === region &&
+                          (officialSeoul.size
+                            ? officialSeoul.has(c.region)
+                            : c.region.startsWith("서울 ")),
+                      )
+                        ? [{ value: region, label: region }]
+                        : []),
                       ...data.clusters
-                        .filter((c) => c.region.startsWith("서울 "))
+                        .filter((c) =>
+                          officialSeoul.size
+                            ? officialSeoul.has(c.region)
+                            : c.region.startsWith("서울 "),
+                        )
                         .sort((a, b) => a.region.localeCompare(b.region, "ko"))
                         .map((c) => ({
                           value: c.region,
@@ -345,7 +361,7 @@ export function PlaceDetail({ id }: { id: string }) {
         <Link
           className="back-link"
           href={href("/places", {
-            region: merchant.region || "",
+            region: merchant.region?.startsWith("서울 ") ? merchant.region : "",
             fundingType: funding,
             start,
             end,

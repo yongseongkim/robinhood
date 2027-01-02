@@ -101,8 +101,10 @@ export function Transaction({ id }: { id: string }) {
                     data.docId.startsWith("ka:" + data.date?.slice(0, 4))
                       ? data.docId
                       : undefined,
-                  start: data.scope.start,
-                  end: data.scope.end,
+                  start: data.date
+                    ? data.date.slice(0, 4) + "-01-01"
+                    : undefined,
+                  end: data.date ? data.date.slice(0, 4) + "-12-31" : undefined,
                 })}
               >
                 같은 거래처의 다른 공개 거래 확인 →
@@ -172,8 +174,12 @@ export function Transaction({ id }: { id: string }) {
                           data.docId.startsWith("ka:" + data.date?.slice(0, 4))
                             ? data.docId
                             : undefined,
-                        start: data.scope.start,
-                        end: data.scope.end,
+                        start: data.date
+                          ? data.date.slice(0, 4) + "-01-01"
+                          : undefined,
+                        end: data.date
+                          ? data.date.slice(0, 4) + "-12-31"
+                          : undefined,
                       })}
                     >
                       {data.payee}

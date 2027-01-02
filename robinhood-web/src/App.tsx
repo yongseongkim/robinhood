@@ -79,17 +79,41 @@ export default function App() {
   }, [path, search]);
   useEffect(() => {
     document.title = "나랏일보고서";
+    window.scrollTo({ top: 0 });
   }, [path]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        const target = event.target as HTMLElement | null;
+        const editable = Boolean(
+          target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.tagName === "SELECT" ||
+            target.isContentEditable),
+        );
+        if (path === "/search") {
+          event.preventDefault();
+          const input = document.querySelector<HTMLInputElement>(
+            ".search-query-box input",
+          );
+          input?.focus();
+          input?.select();
+          return;
+        }
+        if (editable) return;
         event.preventDefault();
         navigate("/search");
+        window.requestAnimationFrame(() => {
+          document
+            .querySelector<HTMLInputElement>(".search-query-box input")
+            ?.focus();
+        });
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [path]);
   const active = (to: string) =>
     to === "/"
       ? path === "/" ||

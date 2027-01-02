@@ -161,7 +161,10 @@ export function Fiscal() {
                   }
                   value={shortWon(values.total_revenue)}
                   exact={values.total_revenue}
-                  detail={year + `.01–${values.through_month} · 집행 누계`}
+                  detail={
+                    year +
+                    `.01–${String(values.through_month).padStart(2, "0")} · 집행 누계`
+                  }
                 />
                 <Stat
                   label={
@@ -169,7 +172,10 @@ export function Fiscal() {
                   }
                   value={shortWon(values.total_expenditure)}
                   exact={values.total_expenditure}
-                  detail={year + `.01–${values.through_month} · 집행 누계`}
+                  detail={
+                    year +
+                    `.01–${String(values.through_month).padStart(2, "0")} · 집행 누계`
+                  }
                 />
                 <Stat
                   label={
@@ -209,7 +215,12 @@ export function Fiscal() {
               <div className="two-columns">
                 <Panel
                   title="총수입은 어디서 왔나"
-                  description={year + "년 연간 집행 실적 · 동일 통계의 구성"}
+                  description={
+                    year +
+                    (values.through_month === 12
+                      ? "년 연간 집행 실적 · 동일 통계의 구성"
+                      : `년 ${values.through_month}월 누계 집행 실적 · 동일 통계의 구성`)
+                  }
                 >
                   {values.national_tax !== null &&
                   values.non_tax !== null &&
