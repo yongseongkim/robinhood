@@ -45,7 +45,8 @@ export function Sources() {
   const meta = useMeta();
   const { params } = useLocation();
   const tab = params.get("tab") || "data";
-  const [q, setQ] = useState("");
+  const [methodsQuery, setMethodsQuery] = useState("");
+  const [findingsQuery, setFindingsQuery] = useState("");
   const funding = params.get("fundingType") || "";
   const gapsOnly = params.get("ruleId") === "DISCLOSURE_GAP";
   const page = Number(params.get("page")) || 1;
@@ -60,13 +61,18 @@ export function Sources() {
           query({
             fundingType: gapsOnly ? "" : funding,
             ruleId: gapsOnly ? "DISCLOSURE_GAP" : "",
-            q,
+            q: findingsQuery,
             page,
           })
       : null,
   );
   if (!data) return <ResourceState {...resource} />;
   const total = Object.values(data.counts).reduce((s, v) => s + v, 0);
+  const filteredRules = data.rules.filter((r) => {
+    const needle = methodsQuery.trim().toLowerCase();
+    if (!needle) return true;
+    return `${r.code} ${r.name} ${r.purpose}`.toLowerCase().includes(needle);
+  });
   return (
     <div className="page stack">
       <PageHeader
@@ -315,14 +321,13 @@ export function Sources() {
             description="적용 시점과 기준을 확인해야 합니다. 자동 표시는 위반 확정이 아닙니다."
           >
             <SearchForm
-              value={q}
-              placeholder="규칙명 또는 내용 검색"
-              onSearch={setQ}
+              value={methodsQuery}
+              placeholder="규칙 코드, 이름 또는 내용 검색"
+              onSearch={setMethodsQuery}
             />
-            <div className="rules-list">
-              {data.rules
-                .filter((r) => (r.name + r.purpose).includes(q))
-                .map((r) => (
+            {filteredRules.length ? (
+              <div className="rules-list">
+                {filteredRules.map((r) => (
                   <details key={r.id}>
                     <summary>
                       <span>
@@ -355,7 +360,10 @@ export function Sources() {
                     </ul>
                   </details>
                 ))}
-            </div>
+              </div>
+            ) : (
+              <Empty>검색어와 일치하는 분석 기준이 없습니다.</Empty>
+            )}
           </Section>
         </>
       )}
@@ -385,10 +393,10 @@ export function Sources() {
               }
             />
             <SearchForm
-              value={q}
+              value={findingsQuery}
               placeholder="규칙 코드 또는 내용 검색"
               onSearch={(value) => {
-                setQ(value);
+                setFindingsQuery(value);
                 changeFilters({ page: "" });
               }}
             />

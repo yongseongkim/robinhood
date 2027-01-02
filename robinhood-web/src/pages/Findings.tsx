@@ -4,6 +4,7 @@ import { count, won } from "../format";
 import {
   ButtonLink,
   Empty,
+  Notice,
   Pagination,
   ResourceState,
   SearchForm,
@@ -95,6 +96,8 @@ function inferFundingLabel(
   fundingFilter: string,
   labels: Record<string, { label: string }>,
 ) {
+  if (finding.fundingType && labels[finding.fundingType])
+    return labels[finding.fundingType].label;
   if (fundingFilter && labels[fundingFilter])
     return labels[fundingFilter].label;
   if (finding.ruleId.startsWith("KA_") || finding.id.includes("ka"))
@@ -247,11 +250,18 @@ export function Findings() {
               <button
                 key={preset.key || "all"}
                 type="button"
-                className={presetKey === preset.key && !userQ ? "selected" : ""}
+                className={
+                  presetKey === preset.key &&
+                  !userQ &&
+                  (!subjectId || preset.key !== "")
+                    ? "selected"
+                    : ""
+                }
                 onClick={() =>
                   changeFilters({
                     preset: preset.key,
                     fundingType: preset.funding,
+                    subjectId: preset.key === "" ? "" : subjectId,
                     q: "",
                     page: "",
                   })
@@ -302,6 +312,19 @@ export function Findings() {
             )}
           </div>
         </div>
+
+        {subjectId && findings.data && (
+          <Notice>
+            선택한 보고 주체의 자동 포착 기록 {count(findings.data.total)}건만
+            표시하고 있습니다.{" "}
+            <button
+              type="button"
+              onClick={() => changeFilters({ subjectId: "", page: "" })}
+            >
+              전체 포착 보기
+            </button>
+          </Notice>
+        )}
 
         {!findings.data ? (
           <ResourceState {...findings} />
