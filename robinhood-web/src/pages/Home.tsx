@@ -126,6 +126,26 @@ export function Home() {
   const selectRegion = (nextRegion: string) =>
     changeFilters({ region: nextRegion, dong: "", district: "" });
 
+  const scrollToLocalRegion = () => {
+    window.requestAnimationFrame(() => {
+      document
+        .getElementById("local-region")
+        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  };
+
+  const matchNeighborhood = (q: string, allowPartial: boolean) => {
+    const list = geo?.neighborhoods || [];
+    const matched =
+      list.find((d) => d.name === q) ||
+      (allowPartial ? list.find((d) => d.name.includes(q)) : undefined);
+    if (!matched) return null;
+    const ownerCity = (geo?.sigungu || []).find(
+      (c) => c.code === matched.municipality,
+    );
+    return ownerCity ? { city: ownerCity.name, dong: matched.code } : null;
+  };
+
   const submitIntentSearch = (e: FormEvent) => {
     e.preventDefault();
     const q = searchText.trim();
@@ -138,6 +158,16 @@ export function Home() {
       return;
     }
     if (intent === "region") {
+      const matchedDong = matchNeighborhood(q, true);
+      if (matchedDong) {
+        changeFilters({
+          region: matchedDong.city,
+          dong: matchedDong.dong,
+          district: "",
+        });
+        scrollToLocalRegion();
+        return;
+      }
       const matchedCity = (geo?.sigungu || []).find(
         (c) => c.name.includes(q) || (c.sgg && c.sgg.includes(q)),
       );
@@ -146,10 +176,12 @@ export function Home() {
       );
       if (matchedCity) {
         selectRegion(matchedCity.name);
+        scrollToLocalRegion();
         return;
       }
       if (matchedSido) {
         selectRegion(matchedSido.short || matchedSido.name);
+        scrollToLocalRegion();
         return;
       }
       navigate(href("/search", { q, mode: "members" }));
@@ -159,7 +191,30 @@ export function Home() {
       navigate(href("/search", { q, mode: "members" }));
       return;
     }
-    navigate(href("/search", { q, mode: "transactions" }));
+    if (intent === "transactions") {
+      navigate(href("/search", { q, mode: "transactions" }));
+      return;
+    }
+    const exactDong = matchNeighborhood(q, false);
+    if (exactDong) {
+      changeFilters({
+        region: exactDong.city,
+        dong: exactDong.dong,
+        district: "",
+      });
+      scrollToLocalRegion();
+      return;
+    }
+    const exactCity = (geo?.sigungu || []).find(
+      (c) => c.name === q || c.sgg === q,
+    );
+    if (exactCity) {
+      selectRegion(exactCity.name);
+      scrollToLocalRegion();
+      return;
+    }
+    // 통합 검색은 mode를 고정하지 않아 거래·장소·의원 중 실제 결과가 있는 탭으로 자동 연결한다.
+    navigate(href("/search", { q }));
   };
 
   const totalTx = Object.values(meta.counts || {}).reduce((s, v) => s + v, 0);
@@ -404,10 +459,16 @@ export function Home() {
                     : "보고분 지출 비교"}
                 </div>
                 <h3>
-                  {topSpenders.data?.rows
-                    .slice(0, 3)
-                    .map((r) => `${r.name}(${shortWon(r.value)})`)
-                    .join(" · ") || "동일 보고 기간 지출 상위"}
+                  {topSpenders.data?.rows.length
+                    ? topSpenders.data.rows.slice(0, 3).map((r, i) => (
+                        <span key={r.id || r.name}>
+                          {i > 0 && " · "}
+                          <span className="spotlight-entry">
+                            {r.name}({shortWon(r.value)})
+                          </span>
+                        </span>
+                      ))
+                    : "동일 보고 기간 지출 상위"}
                 </h3>
                 <p className="spotlight-detail">
                   {topSpenders.data?.scope.label || "최근 보고분"} · 중앙값{" "}
@@ -432,10 +493,16 @@ export function Home() {
                   {topAsset ? "+" + shortWon(topAsset.value) : "신고재산 증감"}
                 </div>
                 <h3>
-                  {topAssets.data?.rows
-                    .slice(0, 3)
-                    .map((r) => `${r.name}(+${shortWon(r.value)})`)
-                    .join(" · ") || "정기 재산신고 1년 증감 상위"}
+                  {topAssets.data?.rows.length
+                    ? topAssets.data.rows.slice(0, 3).map((r, i) => (
+                        <span key={r.id || r.name}>
+                          {i > 0 && " · "}
+                          <span className="spotlight-entry">
+                            {r.name}(+{shortWon(r.value)})
+                          </span>
+                        </span>
+                      ))
+                    : "정기 재산신고 1년 증감 상위"}
                 </h3>
                 <p className="spotlight-detail">
                   신고가액 기준 · 시세나 실현 소득과 다르며 가족 신고분이
@@ -448,7 +515,7 @@ export function Home() {
         </div>
       </section>
 
-      <div className="page stack">
+      <div className="page stack" id="local-region">
         <div className="region-section-head">
           <div>
             <div className="caption">나랏일보고서 / 홈 · 내 지역</div>
@@ -696,8 +763,10 @@ export function Home() {
             {topPlaces.data ? (
               <Bars
                 rows={topPlaces.data.rows.slice(0, 4).map((p) => ({
-                  name: `${p.name} (${count(p.payerCount)}명 · ${count(p.payments)}건)`,
-                  amount: p.amount,
+                  name: `${p.name} (${count(p.payerCount)}명)`,
+                  amount: p.payments,
+                  display: `${count(p.payments)}건 · ${shortWon(p.amount)}`,
+                  title: `${count(p.payments)}건 · 순지출 ${won(p.amount)}`,
                 }))}
               />
             ) : (

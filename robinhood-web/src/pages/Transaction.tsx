@@ -101,8 +101,10 @@ export function Transaction({ id }: { id: string }) {
                     data.docId.startsWith("ka:" + data.date?.slice(0, 4))
                       ? data.docId
                       : undefined,
-                  start: data.scope.start,
-                  end: data.scope.end,
+                  start: data.date
+                    ? data.date.slice(0, 4) + "-01-01"
+                    : undefined,
+                  end: data.date ? data.date.slice(0, 4) + "-12-31" : undefined,
                 })}
               >
                 같은 거래처의 다른 공개 거래 확인 →
@@ -172,8 +174,12 @@ export function Transaction({ id }: { id: string }) {
                           data.docId.startsWith("ka:" + data.date?.slice(0, 4))
                             ? data.docId
                             : undefined,
-                        start: data.scope.start,
-                        end: data.scope.end,
+                        start: data.date
+                          ? data.date.slice(0, 4) + "-01-01"
+                          : undefined,
+                        end: data.date
+                          ? data.date.slice(0, 4) + "-12-31"
+                          : undefined,
                       })}
                     >
                       {data.payee}
@@ -185,7 +191,7 @@ export function Transaction({ id }: { id: string }) {
                 ["거래에 기재된 지역", data.payeeRegion || "지역 미기재"],
                 ["날짜·시각", data.date + " " + (data.time || "(시각 미기재)")],
                 ["결제수단", data.payment],
-                ["분류", data.category],
+                ["분류", data.category?.replaceAll("_", " · ")],
                 ["분류 근거", data.categorySource],
                 ...(political
                   ? ([

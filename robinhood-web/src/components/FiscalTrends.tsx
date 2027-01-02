@@ -20,25 +20,25 @@ function TrendChart({ trend }: { trend: FiscalTrend }) {
   const amounts = observed.map((point) => point.amount!);
   const min = Math.min(0, ...amounts),
     max = Math.max(1, ...amounts);
-  const x = (i: number) => 55 + (i * 590) / Math.max(points.length - 1, 1);
+  const x = (i: number) => 86 + (i * 610) / Math.max(points.length - 1, 1);
   const y = (amount: number) => 190 - ((amount - min) / (max - min)) * 135;
   return (
     <figure className="history-chart fiscal-trend-chart">
       <svg
-        viewBox="0 0 700 235"
+        viewBox="0 0 740 240"
         role="img"
         aria-label={`${trend.name} 연도별 금액 추세`}
       >
         {[min, (max + min) / 2, max].map((value, index) => (
           <g key={index}>
             <line
-              x1="55"
-              x2="660"
+              x1="86"
+              x2="710"
               y1={y(value)}
               y2={y(value)}
               stroke="#e0e4e6"
             />
-            <text x="48" y={y(value) + 4} textAnchor="end">
+            <text x="78" y={y(value) + 4} textAnchor="end">
               {shortWon(value)}
             </text>
           </g>
@@ -72,9 +72,9 @@ function TrendChart({ trend }: { trend: FiscalTrend }) {
                 fill={point.basis === "proposal" ? "#e2ff3a" : "#fff"}
               />
               {(points.length <= 7 ||
-                i % 2 === 0 ||
-                i === points.length - 1) && (
-                <text x={x(i)} y="218" textAnchor="middle">
+                i === points.length - 1 ||
+                (i % 2 === 0 && i < points.length - 2)) && (
+                <text x={x(i)} y="220" textAnchor="middle">
                   {point.year}
                 </text>
               )}
@@ -170,7 +170,7 @@ export function FiscalTrends({ data }: { data: Fiscal }) {
           label={selected.name}
           value={shortWon(current?.amount)}
           exact={current?.amount}
-          detail={`${data.selectedYear}년 · ${current?.amount === null ? "연간 자료 없음" : basisLabel(current?.basis || null)}`}
+          detail={`${data.selectedYear}년 · ${current?.amount == null ? "연간 자료 없음" : basisLabel(current.basis)}`}
         />
         <Stat
           label="전년 대비 금액"

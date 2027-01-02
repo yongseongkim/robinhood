@@ -387,7 +387,7 @@ export function Bars({
   max = 7,
   color = "blue",
 }: {
-  rows: Category[];
+  rows: (Category & { display?: string; title?: string })[];
   total?: number | null;
   max?: number;
   color?: string;
@@ -406,9 +406,9 @@ export function Bars({
               {i === 0 && <span className="rank-badge">1위</span>}
               <span>{r.name}</span>
             </span>
-            <span className="numeric" title={won(r.amount)}>
-              {shortWon(r.amount)}
-              {total && total > 0
+            <span className="numeric" title={r.title || won(r.amount)}>
+              {r.display || shortWon(r.amount)}
+              {!r.display && total && total > 0
                 ? " · " + ((r.amount / total) * 100).toFixed(1) + "%"
                 : ""}
             </span>
@@ -443,7 +443,10 @@ export function MonthlyChart({
   const signed = amounts.some((a) => a !== null && a < 0);
   const baseline = signed ? 100 : 180;
   const amplitude = signed ? 76 : 144;
-  const width = data.length * 62 + 24;
+  // 1~3개월처럼 막대가 적을 때도 SVG가 세로로 과도하게 커지지 않도록 최소 6칸 폭을 유지한다.
+  const slots = Math.max(data.length, 6);
+  const width = slots * 62 + 24;
+  const offsetX = ((slots - data.length) * 62) / 2;
   return (
     <figure className="monthly-chart">
       <svg
@@ -463,7 +466,7 @@ export function MonthlyChart({
         {data.map((d, i) => {
           const value = amounts[i];
           const bar = (Math.abs(value || 0) / max) * amplitude;
-          const x = i * 62 + 20;
+          const x = offsetX + i * 62 + 20;
           const y = value !== null && value >= 0 ? baseline - bar : baseline;
           const isPeak = value !== null && Math.abs(value) === max && max > 0;
           return (

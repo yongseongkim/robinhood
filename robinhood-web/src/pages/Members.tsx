@@ -48,7 +48,14 @@ export function Members() {
       value={view}
       items={views}
       onChange={(view) => {
-        changeFilters({ view, q: "", region: "", sort: "", month: "" });
+        changeFilters({
+          view,
+          party: "",
+          q: "",
+          region: "",
+          sort: "",
+          month: "",
+        });
         window.scrollTo({ top: 0 });
         requestAnimationFrame(() => {
           document

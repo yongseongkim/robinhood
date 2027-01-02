@@ -90,7 +90,11 @@ export function Councils() {
               label="월평균 집행액"
               value={shortWon(data.summary.monthlyAverage)}
               exact={data.summary.monthlyAverage}
-              detail={"합계 ÷ 집계 " + data.summary.months + "개월"}
+              detail={
+                data.summary.months > 0
+                  ? "합계 ÷ 집계 " + data.summary.months + "개월"
+                  : "집계된 거래가 없습니다"
+              }
             />
             <Stat
               label="거래 내역"
@@ -155,47 +159,53 @@ export function Councils() {
             title="직책·반기별 집행 현황"
             description="역할과 집계 기간을 함께 확인합니다."
           >
-            <div className="table-scroll">
-              <table>
-                <thead>
-                  <tr>
-                    <th>직책</th>
-                    <th>기간</th>
-                    <th>확인된 보유자</th>
-                    <th className="right">해당 기간 합계</th>
-                    <th>상세</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.roles.map((r) => (
-                    <tr key={r.id}>
-                      <td>{r.subject.role || r.subject.name}</td>
-                      <td>
-                        {r.subject.term}
-                        <small>
-                          {r.firstDate}–{r.lastDate}
-                        </small>
-                      </td>
-                      <td>
-                        {r.subject.holders.map((h) => h.name).join(" · ") ||
-                          "미확인"}
-                      </td>
-                      <td className="right numeric">{won(r.amount)}</td>
-                      <td>
-                        <Link
-                          href={href("/members/" + r.id, {
-                            year,
-                            fundingType: funding,
-                          })}
-                        >
-                          직책 내역 →
-                        </Link>
-                      </td>
+            {data.roles.length ? (
+              <div className="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>직책</th>
+                      <th>기간</th>
+                      <th>확인된 보유자</th>
+                      <th className="right">해당 기간 합계</th>
+                      <th>상세</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody>
+                    {data.roles.map((r) => (
+                      <tr key={r.id}>
+                        <td>{r.subject.role || r.subject.name}</td>
+                        <td>
+                          {r.subject.term}
+                          <small>
+                            {r.firstDate}–{r.lastDate}
+                          </small>
+                        </td>
+                        <td>
+                          {r.subject.holders.map((h) => h.name).join(" · ") ||
+                            "미확인"}
+                        </td>
+                        <td className="right numeric">{won(r.amount)}</td>
+                        <td>
+                          <Link
+                            href={href("/members/" + r.id, {
+                              year,
+                              fundingType: funding,
+                            })}
+                          >
+                            직책 내역 →
+                          </Link>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <Empty>
+                선택한 기간·재원에 집계된 직책별 집행 내역이 없습니다.
+              </Empty>
+            )}
           </Section>
           <Section
             title="최근 집행 내역"

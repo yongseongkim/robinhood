@@ -82,7 +82,9 @@ export function LegislatorHeader({ data }: { data: ProfileData }) {
 
   const channelLinks: { label: string; url: string }[] = [];
   if (legislator?.homepage) {
-    channelLinks.push({ label: "홈페이지", url: legislator.homepage });
+    const raw = legislator.homepage.trim();
+    const normalized = /^https?:\/\//i.test(raw) ? raw : "https://" + raw;
+    channelLinks.push({ label: "홈페이지", url: normalized });
   }
   if (legislator?.sns) {
     for (const [key, label] of SNS_LABELS) {
@@ -154,7 +156,11 @@ export function LegislatorHeader({ data }: { data: ProfileData }) {
         {partyDiffers && (
           <p className="caption">
             선택 보고분({data.scope.label}) 기준 정당은 {data.subject.party}
-            이며, 현직 기준 최신 정당은 {legislator?.party}입니다.
+            이며,{" "}
+            {legislator?.isCurrent === false
+              ? "열린국회정보 기준"
+              : "현직 기준 최신"}{" "}
+            정당은 {legislator?.party}입니다.
           </p>
         )}
         {legislator && (
@@ -332,6 +338,7 @@ export function LegislatorRecordsTab({
         >
           <button
             type="button"
+            aria-pressed={!selectedCategory}
             className={
               "record-filter-chip" + (!selectedCategory ? " selected" : "")
             }
@@ -343,6 +350,7 @@ export function LegislatorRecordsTab({
             <button
               key={cat.key}
               type="button"
+              aria-pressed={selectedCategory === cat.key}
               className={
                 "record-filter-chip" +
                 (selectedCategory === cat.key ? " selected" : "")
@@ -403,8 +411,9 @@ export function LegislatorRecordsTab({
         </Panel>
       ) : (
         <Empty>
-          현재 이 의원에 연결된 공개기록(보도자료·겸직·국외활동·연구용역)이
-          없습니다.
+          {selectedCategory
+            ? "선택한 분류에 연결된 공개기록이 없습니다."
+            : "현재 이 의원에 연결된 공개기록이 없습니다."}
         </Empty>
       )}
     </Section>
